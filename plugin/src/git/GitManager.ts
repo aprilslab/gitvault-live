@@ -3,6 +3,8 @@ import { readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { PromiseQueue } from './PromiseQueue';
 import { isStalePeer } from '../editor/peerPresence';
+import { gitChildEnv } from './gitEnv';
+import { cleanupToMainSync, ShutdownResult } from './shutdown';
 
 const IDENTITY_EMAIL_DOMAIN = 'gitvault-live.local';
 const GIT_BLOCK_TIMEOUT_MS = 20_000;
@@ -93,7 +95,7 @@ export class GitManager {
     // → 거기 설치된 git-lfs 를 못 찾아, LFS repo 의 checkout 훅·clean/smudge 필터가 매번 exit 2 로 실패한다
     // (실제 sue 회귀: 'git-lfs was not found on your path'). git child process 의 PATH 를 보강해 해결.
     // 터미널·launchd 데몬은 이미 해당 경로가 있어 무영향.
-    this.git.env({ ...process.env, PATH: enrichedGitPath() });
+    this.git.env(gitChildEnv());
     this.deviceId = opts.deviceId;
     this.displayName = opts.displayName?.trim() || opts.deviceId;
     this.flushEditors = opts.flushEditors ?? (async () => undefined);
@@ -127,6 +129,22 @@ export class GitManager {
    * suppressed 로 감싸 복구 중의 워킹트리 쓰기가 vault 이벤트→재커밋 루프를 일으키지 않게 한다. */
   recoverSession(): Promise<void> {
     return this.queue.add(() => this.suppressed(() => this.recoverToCleanWip()));
+  }
+
+  /**
+   * 종료 정리: HEAD 를 main 으로 되돌리고 자기 wip 을 로컬·원격에서 삭제한다(진행 중 op 뒤에 실행되도록 큐 경유).
+   * 세션 중 HEAD=wip 은 외부 도구의 커밋이 main 을 오염시키지 않게 하는 방어지만, 앱을 끈 뒤에는 사용자가
+   * 터미널·Claude Code 로 vault 를 다룰 때 오히려 방해가 된다 → 나갈 때 정상 상태로 돌려놓는다.
+   *
+   * `flush=true`(앱 종료 `quit` 경로)면 열린 에디터의 미저장 버퍼를 먼저 디스크로 내린다. 동기 `onunload`
+   * 경로는 await 이 불가능해 flush 없이 `cleanupToMainSync` 를 직접 부른다(main.ts).
+   * 파괴적이지 않다 — 워킹트리는 그대로고 index 만 main 기준이 된다. 실패해도 다음 실행이 정상화한다.
+   */
+  shutdownCleanup(flush: boolean): Promise<ShutdownResult> {
+    return this.queue.add(async () => {
+      if (flush) await this.flushEditors().catch(() => undefined);
+      return cleanupToMainSync({ basePath: this.opts.basePath, deviceId: this.deviceId, log: this.log });
+    });
   }
 
   private async commitAndPushWipOnce(): Promise<'pushed' | 'nochange'> {
@@ -779,16 +797,6 @@ function sleep(ms: number): Promise<void> {
 function redact(e: unknown): string {
   const msg = e instanceof Error ? e.message : String(e);
   return msg.replace(/\/\/[^/@\s]+@/g, '//***@');
-}
-
-/**
- * git child process 에 넘길 보강된 PATH. Electron(Obsidian) GUI 앱의 최소 PATH 에서 빠지는
- * 표준 도구 경로(brew 등)를 앞에 붙여 git-lfs 같은 훅/필터 도구를 찾게 한다. 기존 PATH 는 뒤에 보존(중복 제거).
- */
-function enrichedGitPath(): string {
-  const extra = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'];
-  const cur = (process.env.PATH || '').split(':').filter(Boolean);
-  return [...extra, ...cur.filter((p) => !extra.includes(p))].join(':');
 }
 
 /**

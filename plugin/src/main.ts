@@ -11,6 +11,7 @@ import {
   detectDisplayName,
 } from './settings';
 import { GitManager, isNetworkError } from './git/GitManager';
+import { cleanupToMainSync } from './git/shutdown';
 import { AutoSync } from './sync/AutoSync';
 import { Heartbeat } from './sync/Heartbeat';
 import { StatusBar, outgoingSummary, statusLabel } from './ui/StatusBar';
@@ -37,6 +38,8 @@ export default class GitSyncPlugin extends Plugin {
   private saveBadge?: HTMLElement;
   private saveNotice?: Notice;
   private publishing = false;
+  /** 종료 정리 1회 보장 — 앱 종료 시 `quit` 과 `onunload` 가 모두 불릴 수 있다. */
+  private shutdownDone = false;
   private applyChain: Promise<void> = Promise.resolve();
   /** path → origin/main 파일 내용(없으면 null). fetch/커밋/저장 후(refreshCollab) 무효화. */
   private readonly mainCache = new Map<string, string | null>();
@@ -135,15 +138,58 @@ export default class GitSyncPlugin extends Plugin {
     // 타이핑(엔터 포함)에 즉시 반응 — 버퍼 기준 인메모리 diff 라 디스크 저장을 기다리지 않는다.
     this.registerEvent(this.app.workspace.on('editor-change', () => this.decoDebounce()));
 
+    // 앱 종료: HEAD 를 main 으로 되돌리고 세션 wip 을 정리한다. Tasks 에 등록하면 Obsidian 이 완료까지
+    // 기다려 주므로(동기 onunload 와 달리) 에디터 버퍼 flush 까지 안전하게 끝낼 수 있다.
+    this.registerEvent(
+      this.app.workspace.on('quit', (tasks) => {
+        tasks.add(() => this.shutdownCleanup());
+      }),
+    );
+
     // 시작 커밋 폭주 방지: 레이아웃 준비 후에 감시 시작. 이후 daemon 설치상태를 1회 조정.
     this.app.workspace.onLayoutReady(() => {
       void this.applySettings().then(() => this.reconcileDaemonOnce());
     });
   }
 
+  /**
+   * 플러그인 비활성화·vault 전환·업데이트 경로. 동기 훅이라 await 이 불가능하므로 spawnSync 로 직접 정리한다
+   * (비동기로 시작만 해두면 앱이 먼저 죽어 HEAD 만 옮기고 reset 못 한 반쪽 상태가 남는다).
+   * 앱 종료는 `quit` 이벤트가 먼저 처리하고, 여기서는 shutdownDone 으로 중복 실행을 막는다.
+   */
   onunload(): void {
+    if (this.shutdownDone) return;
+    this.shutdownDone = true;
     this.autoSync?.stop();
-    this.heartbeat?.stop(); // heartbeat 파일 삭제 → daemon 즉시 인계
+    const base = this.getBasePath();
+    if (base) {
+      try {
+        cleanupToMainSync({
+          basePath: base,
+          deviceId: this.settings.deviceId,
+          log: (m) => console.error('[gitvault-live]', m),
+        });
+      } catch (e) {
+        console.error('[gitvault-live]', `종료 정리 실패(무시): ${firstLine(e)}`);
+      }
+    }
+    this.heartbeat?.stop(); // 정리 뒤에 삭제 — daemon 이 깨끗한 main 상태를 인계받게
+  }
+
+  /**
+   * 앱 종료(`quit`) 경로의 정리. 에디터 버퍼 flush → HEAD 를 main 으로 → 자기 wip 삭제 → heartbeat 삭제.
+   * 실패해도 종료를 막지 않는다(다음 실행의 ensureRepo 가 정상화).
+   */
+  private async shutdownCleanup(): Promise<void> {
+    if (this.shutdownDone) return;
+    this.shutdownDone = true;
+    this.autoSync?.stop();
+    try {
+      await this.git?.shutdownCleanup(true);
+    } catch (e) {
+      console.error('[gitvault-live]', `종료 정리 실패(무시): ${firstLine(e)}`);
+    }
+    this.heartbeat?.stop(); // 정리 뒤에 삭제 — daemon 이 깨끗한 main 상태를 인계받게
   }
 
   /** vault 워킹트리 절대경로 (데스크톱 전용 — 아니면 null). */
