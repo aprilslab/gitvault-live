@@ -23,7 +23,8 @@
     "test:aimsg": "esbuild test/aiCommitMessage.test.ts --bundle --platform=node --format=cjs --outfile=test/_aimsg.cjs && node test/_aimsg.cjs",
     "test:installpaths": "esbuild test/installPaths.test.ts --bundle --platform=node --format=cjs --outfile=test/_installpaths.cjs && node test/_installpaths.cjs",
     "test:installenv": "esbuild test/installEnv.test.ts --bundle --platform=node --format=cjs --outfile=test/_e.cjs && node test/_e.cjs",
-    "test": "npm run test:hunks && npm run test:linediff && npm run test:relative && npm run test:blame && npm run test:peer && npm run test:git && npm run test:multiauthor && npm run test:peerwip && npm run test:daemoninstall && npm run test:gitignore && npm run test:status && npm run test:shutdown && npm run test:aimsg && npm run test:installpaths && npm run test:installenv"
+    "test:installunits": "esbuild test/installUnits.test.ts --bundle --platform=node --format=cjs --outfile=test/_installunits.cjs && node test/_installunits.cjs",
+    "test": "npm run test:hunks && npm run test:linediff && npm run test:relative && npm run test:blame && npm run test:peer && npm run test:git && npm run test:multiauthor && npm run test:peerwip && npm run test:daemoninstall && npm run test:gitignore && npm run test:status && npm run test:shutdown && npm run test:aimsg && npm run test:installpaths && npm run test:installenv && npm run test:installunits"
   },
   "dependencies": {
     "simple-git": "^3.27.0"
