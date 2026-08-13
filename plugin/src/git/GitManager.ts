@@ -3,21 +3,16 @@ import { readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { PromiseQueue } from './PromiseQueue';
 import { isStalePeer } from '../editor/peerPresence';
-import { gitChildEnv } from './gitEnv';
+import { gitChildEnv } from '../../../shared/gitEnv';
 import { cleanupToMainSync, ShutdownResult } from './shutdown';
+import { AUTO_COMMIT_SUBJECT, buildAiInput } from '../../../shared/ai/commitMessage';
+import { AiInput, CommitMessageService, diffKey } from '../../../shared/ai/CommitMessageService';
 
 const IDENTITY_EMAIL_DOMAIN = 'gitvault-live.local';
 const GIT_BLOCK_TIMEOUT_MS = 20_000;
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'; // git 빈 트리 sha (origin/main 부재 시 diff 기준)
 const SUPPRESS_GRACE_MS = 2_000; // git 워킹트리 쓰기 후 vault 이벤트가 늦게 도착하는 것까지 흡수
 const SAVE_RETRIES = 3;
-
-/**
- * 이력 패널에서 숨길 자동 커밋 subject.
- * `<token>: <ISO-8601>` 단일 형태만 매칭 — flushCommit(`<deviceId>: <iso>`), `adopt: <iso>`, `sync-down: <iso>`.
- * 사용자 저장(`저장: <displayName> <iso>` — `:` 뒤에 공백 포함 2토큰)이나 손수 커밋은 매칭 안 됨.
- */
-const AUTO_COMMIT_SUBJECT = /^\S+: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 
 /** origin/main 한 줄의 작성자 + author-time(unix 초). 라인 blame 거터용. */
 export interface BlameLine {
@@ -54,6 +49,8 @@ export interface GitManagerOptions {
   displayName?: string;
   /** commit/merge 직전 열린 에디터의 미저장 버퍼를 디스크로 flush. AutoSync 가 주입. */
   flushEditors?: () => Promise<void>;
+  /** 저장 커밋 제목을 AI CLI 로 생성(선택). 없거나 비활성이면 기존 `저장: <이름> <ISO>` 문구를 쓴다. */
+  aiCommitMessage?: CommitMessageService;
   log?: (msg: string) => void;
 }
 
@@ -187,6 +184,21 @@ export class GitManager {
   /** 저장: sync-down 후 merged tree 를 origin/main 위 1커밋으로 push (checkout 없음). */
   squashMergeToMain(): Promise<'saved' | 'nochange'> {
     return this.queue.add(() => this.saveLocked());
+  }
+
+  /**
+   * AI 커밋 문구 예열 — 타이핑이 멎은 뒤 AutoSync 가 호출한다.
+   * AI CLI 는 6~20초가 걸려 저장 시점에 부르면 그만큼 기다리게 되므로, 미리 만들어 캐시해 둔다.
+   * read-only diff 조회라 큐를 우회하고(fileHistory 와 동일 근거), 결과를 기다리지 않는다.
+   */
+  prewarmCommitMessage(): void {
+    const svc = this.opts.aiCommitMessage;
+    if (!svc?.isActive) return;
+    void this.collectAiInput()
+      .then((collected) => {
+        if (collected) svc.prewarm(collected.input);
+      })
+      .catch(() => undefined); // 예열 실패는 저장에 영향 없음
   }
 
   /** origin/main 커밋 sha (없으면 null). */
@@ -707,9 +719,50 @@ export class GitManager {
     await this.git.commit(`sync-down: ${nowIso()}`);
   }
 
+  /**
+   * AI 에 넘길 입력 수집 — `origin/main..HEAD`(= 이 저장으로 올라갈 내 변경분).
+   * saveLocked 은 mergeDown 으로 남의 저장분을 흡수한 뒤 origin/main 을 부모로 커밋하므로,
+   * 이 diff 에는 **내 변경만** 잡힌다(남이 쓴 내용을 내가 요약하는 일이 없다).
+   * 본문은 `.md` 만 싣고 나머지(이미지·PDF 등)는 경로만 알려준다.
+   */
+  private async collectAiInput(): Promise<{ input: AiInput; stat: string } | null> {
+    const base = (await this.refExists('refs/remotes/origin/main')) ? 'origin/main' : EMPTY_TREE;
+    const stat = await this.git.raw(['diff', '--stat', base, 'HEAD']);
+    if (!stat.trim()) return null;
+    const paths = (await this.git.raw(['diff', '--name-only', base, 'HEAD']))
+      .split('\n')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (paths.length === 0) return null;
+    const mdDiff = await this.git.raw(['diff', base, 'HEAD', '--', '*.md']);
+    const text = buildAiInput({
+      stat,
+      mdDiff,
+      otherPaths: paths.filter((p) => !p.toLowerCase().endsWith('.md')),
+    });
+    return { input: { key: diffKey(text), text, fileCount: paths.length }, stat };
+  }
+
+  /** 저장 커밋 제목·본문. AI 가 꺼졌거나 제때 못 만들면 null → 호출자가 기존 문구로 폴백. */
+  private async aiCommitMessage(): Promise<{ subject: string; body: string } | null> {
+    const svc = this.opts.aiCommitMessage;
+    if (!svc?.isActive) return null;
+    try {
+      const collected = await this.collectAiInput();
+      if (!collected) return null;
+      const subject = await svc.subjectFor(collected.input);
+      return subject ? { subject, body: collected.stat.trim() } : null;
+    } catch (e) {
+      this.log(`AI 커밋 문구 생략: ${redact(e)}`);
+      return null;
+    }
+  }
+
   private async saveLocked(): Promise<'saved' | 'nochange'> {
     await this.flushCommit();
     if (this.currentWip === null) return 'nochange'; // 편집 전무
+    // AI 문구는 **첫 시도에서 한 번만** 만들고 재시도에 재사용한다 — 매 재시도마다 부르면 최악 3×대기가 된다.
+    let aiMessage: { subject: string; body: string } | null | undefined;
     for (let attempt = 0; attempt < SAVE_RETRIES; attempt++) {
       await this.git.fetch(['origin', '--prune']).catch(() => undefined);
       await this.suppressed(() => this.mergeDown()); // 타 참여자 저장분을 squash 전에 흡수(union)
@@ -723,9 +776,11 @@ export class GitManager {
         return 'nochange';
       }
 
+      if (aiMessage === undefined) aiMessage = await this.aiCommitMessage();
       const parent = mainTree ? ['-p', 'origin/main'] : [];
-      const msg = `저장: ${this.displayName} ${nowIso()}`;
-      const commit = (await this.git.raw(['commit-tree', tree, ...parent, '-m', msg])).trim();
+      const msg = aiMessage?.subject ?? `저장: ${this.displayName} ${nowIso()}`;
+      const body = aiMessage ? ['-m', aiMessage.body] : [];
+      const commit = (await this.git.raw(['commit-tree', tree, ...parent, '-m', msg, ...body])).trim();
 
       try {
         await this.git.raw(['push', 'origin', `${commit}:refs/heads/main`]);

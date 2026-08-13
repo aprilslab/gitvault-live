@@ -1,5 +1,6 @@
 import { hostname, homedir } from 'os';
 import { execSync } from 'child_process';
+import type { AiCommitConfig } from '../../shared/ai/CommitMessageService';
 
 export interface DaemonConfig {
   vaultPath: string;
@@ -16,6 +17,13 @@ export interface DaemonConfig {
    */
   displayName?: string;
   debounceMs: number;
+  /**
+   * 커밋 문구를 AI CLI 로 생성(선택). 기본 꺼짐 — 켜면 변경 내용(diff)이 해당 AI 로 전송된다.
+   * daemon 은 wip 없이 매 커밋이 main 이력에 남으므로 문구의 효용이 크고, 기다리는 사용자가 없어
+   * 커밋 직전 인라인으로 호출한다. 실패·지연은 조용히 기존 `<deviceId>: <ISO>` 로 폴백.
+   * 미지정이면 꺼진 것으로 본다(테스트·프로그램적 사용 편의).
+   */
+  ai?: AiCommitConfig;
 }
 
 const DEBOUNCE_DEFAULT = 3_000;
@@ -80,5 +88,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): DaemonConfig {
     deviceId: env.DEVICE_ID?.trim() || undefined,
     displayName: env.DISPLAY_NAME?.trim() || undefined,
     debounceMs: positiveInt(env.DEBOUNCE_MS, DEBOUNCE_DEFAULT, DEBOUNCE_MIN),
+    ai: {
+      enabled: isTruthy(env.AI_COMMIT),
+      backendId: env.AI_BACKEND?.trim() ?? '',
+      model: env.AI_MODEL?.trim() ?? '',
+      customCommand: env.AI_COMMAND?.trim() ?? '',
+    },
   };
+}
+
+/** `1`/`true`/`yes`/`on` 을 참으로 본다(대소문자 무시). 그 외·미설정은 거짓 — AI 는 명시적으로 켜야 한다. */
+function isTruthy(raw: string | undefined): boolean {
+  return ['1', 'true', 'yes', 'on'].includes((raw ?? '').trim().toLowerCase());
 }

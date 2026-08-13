@@ -20,7 +20,8 @@
     "test:gitignore": "esbuild test/gitignoreRules.test.ts --bundle --platform=node --format=cjs --outfile=test/_gitignore.cjs && node test/_gitignore.cjs",
     "test:status": "esbuild test/statusBar.test.ts --bundle --platform=node --format=cjs --outfile=test/_status.cjs && node test/_status.cjs",
     "test:shutdown": "esbuild test/shutdownCleanup.test.ts --bundle --platform=node --format=cjs --outfile=test/_shutdown.cjs && node test/_shutdown.cjs",
-    "test": "npm run test:hunks && npm run test:linediff && npm run test:relative && npm run test:blame && npm run test:peer && npm run test:git && npm run test:multiauthor && npm run test:peerwip && npm run test:daemoninstall && npm run test:gitignore && npm run test:status && npm run test:shutdown"
+    "test:aimsg": "esbuild test/aiCommitMessage.test.ts --bundle --platform=node --format=cjs --outfile=test/_aimsg.cjs && node test/_aimsg.cjs",
+    "test": "npm run test:hunks && npm run test:linediff && npm run test:relative && npm run test:blame && npm run test:peer && npm run test:git && npm run test:multiauthor && npm run test:peerwip && npm run test:daemoninstall && npm run test:gitignore && npm run test:status && npm run test:shutdown && npm run test:aimsg"
   },
   "dependencies": {
     "simple-git": "^3.27.0"

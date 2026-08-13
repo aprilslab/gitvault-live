@@ -3,6 +3,9 @@ import { simpleGit } from 'simple-git';
 import { hostname, homedir, userInfo } from 'os';
 import type GitSyncPlugin from './main';
 import { detectDaemon, type DaemonStatus } from './sync/DaemonInstall';
+import { CUSTOM_BACKEND_ID, detectBackends } from '../../shared/ai/backends';
+import { BACKEND_CHOICES } from '../../shared/ai/CommitMessageService';
+import { enrichedGitPath } from '../../shared/gitEnv';
 
 /**
  * blame·presence 표시이름 자동 감지 (설정의 displayName 이 비었을 때 사용).
@@ -50,6 +53,14 @@ export interface OgsSettings {
   displayName: string;
   /** 로컬 daemon(백그라운드 커밋 상주)을 사용/설치 안내를 활성화. Off 면 daemon 미설치 안내를 표시하지 않는다. */
   daemonEnabled: boolean;
+  /** 저장 커밋 제목을 AI CLI 로 생성. **기본 꺼짐** — 켜면 변경 내용(diff)이 해당 AI 로 전송된다. */
+  aiCommitEnabled: boolean;
+  /** 사용할 AI CLI id (backends.ts 프리셋 또는 'custom'). */
+  aiBackend: string;
+  /** 모델명이 필요한 백엔드(ollama)용. */
+  aiModel: string;
+  /** 직접 입력 명령 (aiBackend === 'custom'). 프롬프트는 코드가 뒤에 붙인다. */
+  aiCustomCommand: string;
 }
 
 export const DEFAULT_SETTINGS: OgsSettings = {
@@ -62,6 +73,10 @@ export const DEFAULT_SETTINGS: OgsSettings = {
   showLineBlame: true,
   displayName: '',
   daemonEnabled: true,
+  aiCommitEnabled: false, // 노트 내용이 외부로 나가는 기능 — 사용자가 명시적으로 켜야 한다
+  aiBackend: '',
+  aiModel: '',
+  aiCustomCommand: '',
 };
 
 function slug(s: string): string {
@@ -260,6 +275,8 @@ export class GitSyncSettingTab extends PluginSettingTab {
         }
       });
 
+    this.renderAiSection(containerEl);
+
     new Setting(containerEl).setName('기기').setHeading();
 
     new Setting(containerEl)
@@ -288,6 +305,106 @@ export class GitSyncSettingTab extends PluginSettingTab {
           await this.plugin.applySettings();
           new Notice('다시 연결했습니다.');
         }),
+    );
+  }
+
+  /**
+   * AI 커밋 문구 설정. 기본 꺼짐이며, 켜야 백엔드 선택지가 나온다.
+   * 프리셋 플래그는 CLI 버전에 따라 달라질 수 있어 [테스트] 로 실제 결과를 확인하게 한다.
+   */
+  private renderAiSection(containerEl: HTMLElement): void {
+    const s = this.plugin.settings;
+    new Setting(containerEl).setName('AI 커밋 문구').setHeading();
+
+    new Setting(containerEl)
+      .setName('저장 문구를 AI 로 만들기')
+      .setDesc(
+        '저장할 때 커밋 제목을 "회의록·기획 문서 갱신 (3개 파일)" 처럼 내용 요약으로 남깁니다. ' +
+          '켜면 변경 내용(diff)이 선택한 AI 로 전송됩니다 — 로컬 모델(Ollama)은 외부로 나가지 않습니다. ' +
+          '실패하거나 느리면 기존 문구로 저장됩니다.',
+      )
+      .addToggle((t) =>
+        t.setValue(s.aiCommitEnabled).onChange(async (v) => {
+          s.aiCommitEnabled = v;
+          await this.plugin.saveSettings();
+          this.plugin.resetCommitMessageService();
+          this.display();
+        }),
+      );
+    if (!s.aiCommitEnabled) return;
+
+    const detected = detectBackends(enrichedGitPath(), process.platform === 'win32');
+    new Setting(containerEl)
+      .setName('사용할 AI 도구')
+      .setDesc(
+        detected.length > 0
+          ? `이 기기에서 발견된 도구: ${detected.join(', ')}`
+          : '설치된 AI CLI 를 찾지 못했습니다. 직접 입력으로 명령을 지정할 수 있습니다.',
+      )
+      .addDropdown((d) => {
+        d.addOption('', '(선택하세요)');
+        for (const b of BACKEND_CHOICES) {
+          d.addOption(b.id, detected.includes(b.id) ? b.label : `${b.label} — 미설치`);
+        }
+        d.addOption(CUSTOM_BACKEND_ID, '직접 입력');
+        d.setValue(s.aiBackend).onChange(async (v) => {
+          s.aiBackend = v;
+          await this.plugin.saveSettings();
+          this.plugin.resetCommitMessageService();
+          this.display();
+        });
+      });
+
+    const backend = BACKEND_CHOICES.find((b) => b.id === s.aiBackend);
+    if (backend?.needsModel) {
+      new Setting(containerEl)
+        .setName('모델 이름')
+        .setDesc('예: qwen3:4b, llama3.1:8b — `ollama list` 로 확인할 수 있습니다.')
+        .addText((t) =>
+          t.setPlaceholder('qwen3:4b').setValue(s.aiModel).onChange(async (v) => {
+            s.aiModel = v.trim();
+            await this.plugin.saveSettings();
+            this.plugin.resetCommitMessageService();
+          }),
+        );
+    }
+
+    if (s.aiBackend === CUSTOM_BACKEND_ID) {
+      new Setting(containerEl)
+        .setName('실행 명령')
+        .setDesc('프롬프트는 뒤에 자동으로 붙고, 변경 내용은 표준입력으로 넘어갑니다. 예: `mods -m gpt-4`')
+        .addText((t) =>
+          t.setPlaceholder('mods').setValue(s.aiCustomCommand).onChange(async (v) => {
+            s.aiCustomCommand = v.trim();
+            await this.plugin.saveSettings();
+            this.plugin.resetCommitMessageService();
+          }),
+        );
+    }
+
+    const failure = this.plugin.commitMessageService?.lastFailure;
+    if (failure) {
+      new Setting(containerEl)
+        .setName('마지막 실패')
+        .setDesc(`${failure} — 연속 실패로 이번 세션에서는 중단되었습니다. 설정을 고치면 다시 시도합니다.`);
+    }
+
+    const result = new Setting(containerEl)
+      .setName('테스트')
+      .setDesc('예시 변경으로 문구를 한 번 만들어 봅니다. CLI 마다 옵션이 달라 여기서 확인하는 것이 확실합니다.');
+    result.addButton((b) =>
+      b.setButtonText('테스트').onClick(async () => {
+        const svc = this.plugin.commitMessageService;
+        if (!svc) {
+          result.setDesc('먼저 저장소에 연결하세요.');
+          return;
+        }
+        b.setButtonText('실행 중…').setDisabled(true);
+        result.setDesc('AI 응답을 기다리는 중… (도구에 따라 20초 이상 걸릴 수 있습니다)');
+        const r = await svc.test();
+        result.setDesc(r.ok ? `이렇게 저장됩니다 → ${r.message}` : `실패: ${r.message}`);
+        b.setButtonText('테스트').setDisabled(false);
+      }),
     );
   }
 

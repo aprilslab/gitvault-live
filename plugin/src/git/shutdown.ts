@@ -16,7 +16,7 @@
 import { spawnSync } from 'child_process';
 import { existsSync } from 'fs';
 import { join } from 'path';
-import { gitChildEnv } from './gitEnv';
+import { gitChildEnv } from '../../../shared/gitEnv';
 
 /** 원격 wip 삭제 상한 — 오프라인·인증 지연으로 앱 종료가 붙잡히지 않게. 실패해도 다음 실행이 정리한다. */
 const REMOTE_DELETE_TIMEOUT_MS = 3_000;

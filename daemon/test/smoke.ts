@@ -339,6 +339,59 @@ async function main(): Promise<void> {
     );
     iC.stop();
 
+    // ── 시나리오 J: AI 커밋 문구 (가짜 CLI) ──
+    // daemon 은 wip 없이 매 커밋이 main 이력에 남으므로, 커밋 직전 인라인으로 문구를 만든다.
+    {
+      const bareJ = join(root, 'vaultJ.git');
+      initBare(bareJ);
+      const vaultJ = join(root, 'vaultJ');
+      mkdirSync(vaultJ);
+      const fakeOk = join(root, 'fake-ai-ok.js');
+      writeFileSync(fakeOk, 'process.stdin.resume();process.stdout.write("회의록 정리\\n");process.exit(0)');
+      const aiOk = {
+        enabled: true,
+        backendId: 'custom',
+        model: '',
+        customCommand: `${process.execPath} ${fakeOk}`,
+      };
+
+      const j = new Committer({ vaultPath: vaultJ, remote: bareJ, deviceId: 'devJ', debounceMs: 10, ai: aiOk });
+      await j.start();
+      writeFileSync(join(vaultJ, 'note.md'), '회의 내용\n');
+      assert((await j.commitAndPush()) === 'pushed', 'J: AI 켠 상태로 push');
+      const subjectJ = sh('git', ['-C', vaultJ, 'log', '-1', '--format=%s']).trim();
+      assert(subjectJ === '회의록 정리 (1개 파일)', `J: 커밋 제목이 AI 문구 (got ${subjectJ})`);
+      const bodyJ = sh('git', ['-C', vaultJ, 'log', '-1', '--format=%b']).trim();
+      assert(bodyJ.includes('note.md'), 'J: 본문에 변경 파일 stat 포함');
+      j.stop();
+
+      // 실패하는 CLI → 기존 `<deviceId>: <ISO>` 로 조용히 폴백(커밋은 정상 진행)
+      const fakeBad = join(root, 'fake-ai-bad.js');
+      writeFileSync(fakeBad, 'process.stdin.resume();process.exit(4)');
+      const j2 = new Committer({
+        vaultPath: vaultJ,
+        remote: bareJ,
+        deviceId: 'devJ',
+        debounceMs: 10,
+        ai: { ...aiOk, customCommand: `${process.execPath} ${fakeBad}` },
+      });
+      await j2.start();
+      writeFileSync(join(vaultJ, 'note.md'), '회의 내용 v2\n');
+      assert((await j2.commitAndPush()) === 'pushed', 'J: AI 실패해도 push 성공');
+      const subjectJ2 = sh('git', ['-C', vaultJ, 'log', '-1', '--format=%s']).trim();
+      assert(/^devJ: \d{4}-/.test(subjectJ2), `J: AI 실패 시 기존 문구로 폴백 (got ${subjectJ2})`);
+      j2.stop();
+
+      // AI 미설정(기본) → 기존 문구 유지
+      const j3 = new Committer({ vaultPath: vaultJ, remote: bareJ, deviceId: 'devJ', debounceMs: 10 });
+      await j3.start();
+      writeFileSync(join(vaultJ, 'note.md'), '회의 내용 v3\n');
+      await j3.commitAndPush();
+      const subjectJ3 = sh('git', ['-C', vaultJ, 'log', '-1', '--format=%s']).trim();
+      assert(/^devJ: \d{4}-/.test(subjectJ3), `J: AI 미설정이면 기존 문구 (got ${subjectJ3})`);
+      j3.stop();
+    }
+
     console.log('SMOKE OK');
   } finally {
     rmSync(root, { recursive: true, force: true });

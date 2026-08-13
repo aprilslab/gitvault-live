@@ -3,6 +3,12 @@ import { GitManager, isNetworkError } from '../git/GitManager';
 import type { SyncState } from '../ui/StatusBar';
 
 const IDLE_MERGE_MS = 5_000; // 이 시간 이상 타이핑이 없어야 워킹트리 merge(에디터 리로드) 수행
+/**
+ * AI 커밋 문구 예열까지 기다리는 idle 시간. AI CLI 는 6~20초가 걸려 저장 시점에 부르면 그만큼 멈추므로
+ * 타이핑이 멎은 뒤 미리 만들어 둔다. 짧게 잡으면 편집 중 diff 가 여러 번 전송되고, 길게 잡으면
+ * "쓰다가 바로 저장" 패턴에서 캐시가 비어 폴백된다.
+ */
+const PREWARM_IDLE_MS = 30_000;
 
 export interface AutoSyncOptions {
   app: App;
@@ -25,6 +31,7 @@ export class AutoSync {
   private readonly wsRefs: EventRef[] = []; // workspace 이벤트 — offref 대상 emitter 가 vault 와 다름
   private commitTimer = 0;
   private syncTimer = 0;
+  private prewarmTimer = 0;
   private lastKeystroke = 0;
   private stopped = false;
 
@@ -56,6 +63,7 @@ export class AutoSync {
     this.wsRefs.length = 0;
     if (this.commitTimer) window.clearTimeout(this.commitTimer);
     if (this.syncTimer) window.clearTimeout(this.syncTimer);
+    if (this.prewarmTimer) window.clearTimeout(this.prewarmTimer);
   }
 
   private onVaultChange(_f: TAbstractFile): void {
@@ -72,9 +80,28 @@ export class AutoSync {
       await this.opts.git.commitAndPushWip();
       this.opts.onState('synced');
       this.opts.onSynced?.(); // 커밋 후 패널·데코·"저장 대기 N" 갱신
+      this.schedulePrewarm(); // 변경이 커밋됐다 → 잠시 뒤 조용해지면 커밋 문구를 미리 만든다
     } catch (e) {
       this.reportFailure(e);
     }
+  }
+
+  /**
+   * 타이핑이 PREWARM_IDLE_MS 동안 멎으면 AI 커밋 문구를 예열한다.
+   * 타이머가 도는 사이 입력이 재개됐으면 다시 미룬다 — 편집 중에 diff 를 반복 전송하지 않기 위해서다.
+   * (AI 기능이 꺼져 있으면 GitManager 쪽에서 즉시 no-op.)
+   */
+  private schedulePrewarm(): void {
+    if (this.prewarmTimer) window.clearTimeout(this.prewarmTimer);
+    this.prewarmTimer = window.setTimeout(() => {
+      if (this.stopped) return;
+      const quietFor = Date.now() - this.lastKeystroke;
+      if (quietFor < PREWARM_IDLE_MS) {
+        this.schedulePrewarm();
+        return;
+      }
+      this.opts.git.prewarmCommitMessage();
+    }, PREWARM_IDLE_MS);
   }
 
   private scheduleSync(): void {

@@ -11,6 +11,7 @@ import {
   detectDisplayName,
 } from './settings';
 import { GitManager, isNetworkError } from './git/GitManager';
+import { CommitMessageService } from '../../shared/ai/CommitMessageService';
 import { cleanupToMainSync } from './git/shutdown';
 import { AutoSync } from './sync/AutoSync';
 import { Heartbeat } from './sync/Heartbeat';
@@ -38,6 +39,8 @@ export default class GitSyncPlugin extends Plugin {
   private saveBadge?: HTMLElement;
   private saveNotice?: Notice;
   private publishing = false;
+  /** AI 커밋 문구 서비스 — 캐시를 살리려 세션 내내 같은 인스턴스를 쓴다(설정 변경 시 reset). */
+  commitMessageService?: CommitMessageService;
   /** 종료 정리 1회 보장 — 앱 종료 시 `quit` 과 `onunload` 가 모두 불릴 수 있다. */
   private shutdownDone = false;
   private applyChain: Promise<void> = Promise.resolve();
@@ -177,6 +180,30 @@ export default class GitSyncPlugin extends Plugin {
   }
 
   /**
+   * AI 커밋 문구 서비스(지연 생성). 설정은 콜백으로 읽어 항상 최신 값을 본다 —
+   * 인스턴스를 유지해야 예열해 둔 문구 캐시가 살아남는다.
+   */
+  private ensureCommitMessageService(): CommitMessageService {
+    if (!this.commitMessageService) {
+      this.commitMessageService = new CommitMessageService(
+        () => ({
+          enabled: this.settings.aiCommitEnabled,
+          backendId: this.settings.aiBackend,
+          model: this.settings.aiModel,
+          customCommand: this.settings.aiCustomCommand,
+        }),
+        (m) => console.error('[gitvault-live]', m),
+      );
+    }
+    return this.commitMessageService;
+  }
+
+  /** 설정이 바뀌면 중단 상태·캐시를 푼다 — 백엔드를 고쳤을 수 있다. */
+  resetCommitMessageService(): void {
+    this.commitMessageService?.reset();
+  }
+
+  /**
    * 앱 종료(`quit`) 경로의 정리. 에디터 버퍼 flush → HEAD 를 main 으로 → 자기 wip 삭제 → heartbeat 삭제.
    * 실패해도 종료를 막지 않는다(다음 실행의 ensureRepo 가 정상화).
    */
@@ -245,6 +272,7 @@ export default class GitSyncPlugin extends Plugin {
       deviceId: this.settings.deviceId,
       displayName,
       flushEditors,
+      aiCommitMessage: this.ensureCommitMessageService(),
       log: (m) => console.error('[gitvault-live]', m),
     });
 
@@ -310,6 +338,12 @@ export default class GitSyncPlugin extends Plugin {
         daemonSrc: this.daemonSrcPath(base),
         deviceId: this.settings.deviceId,
         remote,
+        ai: {
+          enabled: this.settings.aiCommitEnabled,
+          backendId: this.settings.aiBackend,
+          model: this.settings.aiModel,
+          customCommand: this.settings.aiCustomCommand,
+        },
       });
       this.settings.daemonEnabled = true;
       await this.saveSettings();

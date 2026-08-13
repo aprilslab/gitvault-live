@@ -1,21 +1,25 @@
-# AI 커밋 문구 (설계)
+# AI 커밋 문구
 
-> 상태: **설계 확정, 미구현** (2026-07-31)
+> 상태: **구현됨** (2026-08-04). 기본 꺼짐 — 설정에서 켜야 동작한다.
 > 저장(squash→main) 커밋의 제목을, 사용자 기기에 **이미 설치된 AI CLI** 에 위임해 생성한다.
+>
+> 구현: `plugin/src/ai/{backends,commitMessage,CommitMessageService}.ts`,
+> `GitManager.{prewarmCommitMessage,collectAiInput,aiCommitMessage}`, `AutoSync.schedulePrewarm`, `settings.ts`
+> 테스트: `plugin/test/aiCommitMessage.test.ts` (`npm run test:aimsg -w plugin`)
 
 ## 무엇을 바꾸나
 
 지금 main 히스토리에 남는 저장 커밋 제목은 `저장: <표시이름> <ISO시각>` 이다(`GitManager.ts` `saveLocked`).
 이걸 `회의록·기획 문서 갱신 (3개 파일)` 처럼 **내용 요약**으로 바꾼다. 실패하면 기존 문구 그대로.
 
-**적용 범위는 이 한 곳뿐이다.**
+**적용 범위**
 
-| 커밋 | 문구 | AI 적용 |
-|------|------|---------|
-| 저장 (`saveLocked` → main) | `저장: <이름> <ISO>` | ✅ **대상** |
-| wip 자동커밋 (`flushCommit`) | `<deviceId>: <ISO>` | ❌ squash 후 사라짐 |
+| 커밋 | 기존 문구 | AI 적용 |
+|------|-----------|---------|
+| plugin 저장 (`saveLocked` → main) | `저장: <이름> <ISO>` | ✅ 예열 캐시 사용 |
+| daemon 커밋 (`committer.flushCommit` → main) | `<deviceId>: <ISO>` | ✅ 커밋 직전 인라인 |
+| plugin wip 자동커밋 (`flushCommit`) | `<deviceId>: <ISO>` | ❌ squash 후 사라짐 |
 | `adopt:` / `sync-down:` | 〃 | ❌ |
-| daemon 의 main 커밋 (`committer.ts`) | `<deviceId>: <ISO>` | ❌ (Parity 예외 — 아래 참조) |
 
 ## 왜 "저장 시점 호출" 이 아닌가 (실측)
 
@@ -123,21 +127,43 @@ PATH 에서 **감지된 것만** 설정 드롭다운에 활성화. Windows 는 `
 
 ## 구조
 
-- `plugin/src/ai/backends.ts` — 프리셋 테이블 + PATH 감지
-- `plugin/src/ai/commitMessage.ts` — 순수함수(프롬프트 조립·잘라내기·마스킹·출력정제) + 실행부(`execFile`, `AbortController`)
-- `GitManager` 는 생성기를 **주입받아** 호출 — 43KB 파일을 더 키우지 않고 테스트도 쉬워진다
-- PATH 는 기존 `enrichedGitPath()` 재사용 + `~/.local/bin` 추가 (이 기기의 `claude` 위치)
+- `plugin/src/ai/backends.ts` — 프리셋 테이블 + PATH 감지(`findExecutable` 은 경로가 포함된 지정도 처리)
+- `plugin/src/ai/commitMessage.ts` — 순수함수(입력 조립·잘라내기·마스킹·출력정제) + 실행부(`spawn` + 타임아웃 kill)
+- `plugin/src/ai/CommitMessageService.ts` — 캐시·예열·서킷브레이커·[테스트] 실행
+- `GitManager` 는 서비스를 **주입받아** 호출하고, `AutoSync` 가 idle 30초에 예열을 건다
+- PATH 는 `enrichedGitPath()` 재사용 (`~/.local/bin` 포함 — `claude` 가 흔히 여기 있다)
 
 ## 테스트
 
-- 순수함수 단위테스트: 40KB 잘라내기, 마스킹, ANSI 제거, 60자 컷, `<토큰>: <ISO>` 폴백, 빈 출력 폴백
-- 가짜 CLI(node 스크립트)로 실행부 검증: 정상 / 지연(타임아웃) / ANSI 혼입 / 비정상 종료 → 모두 폴백되고 저장은 성공
-- `plugin/test/` 추가 + `package.json` 에 `test:*` 등록 후 `test` 체인 연결
+`plugin/test/aiCommitMessage.test.ts` — 순수함수(마스킹·40KB 잘라내기·ANSI 제거·60자 컷·`<토큰>: <ISO>` 폴백·
+빈 출력 폴백·멀티바이트 안전) + 가짜 CLI(`node <script>`)로 실행부·서비스 검증:
+정상 / 타임아웃 / 비정상 종료 / ANSI 혼입 / stdin 미독취 / 캐시 적중 / 연속 3회 실패 후 세션 중단 / reset 복귀.
+
+## daemon
+
+daemon 은 wip 없이 **매 커밋이 그대로 main 이력에 남으므로** 문구의 효용이 오히려 크다. 그리고 기다리는
+사용자가 없어 예열이 필요 없다 → `flushCommit` 직전에 인라인으로 부른다(상한 60초, 실패 시 폴백).
+입력은 방금 stage 된 변경(`diff --cached`)이며, plugin 과 같은 `shared/ai/` 모듈을 쓴다.
+
+설정은 환경변수다(기본 꺼짐):
+
+| 변수 | 설명 |
+|------|------|
+| `AI_COMMIT` | `1`/`true`/`yes`/`on` 이면 켬 |
+| `AI_BACKEND` | 프리셋 id (`claude`, `gemini`, `ollama`, … 또는 `custom`) |
+| `AI_MODEL` | 모델명이 필요한 백엔드(ollama)용 |
+| `AI_COMMAND` | `AI_BACKEND=custom` 일 때 실행 명령 |
+
+플러그인이 daemon 을 설치할 때 **플러그인 설정을 그대로 이 env 로 심는다**(`DaemonInstall.aiEnv`) —
+설정 한 곳에서 켜면 양쪽이 같이 동작한다. 서버 daemon(systemd)은 유닛 env 에 직접 넣으면 된다.
+
+호출이 잦아 부담되면 `DEBOUNCE_MS` 를 늘려 커밋 자체를 묶는다.
 
 ## Parity 노트
 
-이 기능은 **plugin 저장 경로 전용이며 daemon 에는 적용하지 않는다.** daemon 은 `<deviceId>: <ISO>` 를 유지한다.
-이는 Parity 규약의 의도적 예외이므로 `CLAUDE.md` 표에 명시한다.
+이 기능은 **복제하지 않고 `shared/ai/` 를 plugin·daemon 이 공유한다.** 400줄짜리 로직을 양쪽에 복제하면
+drift 위험이 크고, 이 코드는 git 불변식이 아니라 순수 유틸이라 공유가 안전하다.
+(`ensureGitignoreRules` 같은 git 불변식은 기존대로 각자 구현을 유지한다.)
 
 ## 하지 않는 것
 

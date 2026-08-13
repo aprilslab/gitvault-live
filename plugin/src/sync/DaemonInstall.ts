@@ -71,6 +71,20 @@ export interface DesktopInstallOpts {
   deviceId: string;
   /** 대상 repo URL (토큰 없이). 비우면 daemon 이 vault 의 기존 origin 을 재사용. 토큰은 절대 넣지 않는다. */
   remote?: string;
+  /**
+   * AI 커밋 문구 설정 — 플러그인 설정을 그대로 daemon env 로 넘겨, 한 곳에서 켜면 양쪽이 같이 동작한다.
+   * 꺼져 있으면 관련 env 를 심지 않는다(daemon 기본값이 '꺼짐').
+   */
+  ai?: { enabled: boolean; backendId: string; model: string; customCommand: string };
+}
+
+/** AI 설정 → daemon env. 꺼져 있거나 백엔드 미선택이면 빈 객체(=기존 `<deviceId>: <ISO>` 문구 유지). */
+function aiEnv(ai: DesktopInstallOpts['ai']): Record<string, string> {
+  if (!ai?.enabled || !ai.backendId.trim()) return {};
+  const env: Record<string, string> = { AI_COMMIT: '1', AI_BACKEND: ai.backendId.trim() };
+  if (ai.model.trim()) env.AI_MODEL = ai.model.trim();
+  if (ai.customCommand.trim()) env.AI_COMMAND = ai.customCommand.trim();
+  return env;
 }
 
 /**
@@ -145,6 +159,7 @@ async function installDarwin(opts: DesktopInstallOpts): Promise<void> {
     PATH: pathWith(node.program),
     VAULT_PATH: opts.vaultPath,
     DEVICE_ID: opts.deviceId,
+    ...aiEnv(opts.ai),
   };
   if (opts.remote?.trim()) env.REMOTE = opts.remote.trim();
 
@@ -190,6 +205,7 @@ async function installLinux(opts: DesktopInstallOpts): Promise<void> {
   mkdirSync(cfgDir, { recursive: true });
   const envLines = [`VAULT_PATH=${opts.vaultPath}`, `DEVICE_ID=${opts.deviceId}`, 'DEBOUNCE_MS=3000'];
   if (opts.remote?.trim()) envLines.push(`REMOTE=${opts.remote.trim()}`);
+  for (const [k, v] of Object.entries(aiEnv(opts.ai))) envLines.push(`${k}=${v}`);
   const nodeEnvLine = node.env.ELECTRON_RUN_AS_NODE ? 'ELECTRON_RUN_AS_NODE=1' : '';
   if (nodeEnvLine) envLines.push(nodeEnvLine);
   envLines.push(`PATH=${pathWith(node.program)}`);

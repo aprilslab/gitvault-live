@@ -3,6 +3,8 @@ import { readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { PromiseQueue } from './queue';
 import { defaultDeviceId, defaultDaemonDisplayName, type DaemonConfig } from './config';
+import { buildAiInput } from '../../shared/ai/commitMessage';
+import { type AiInput, BACKGROUND_TIMEOUT_MS, CommitMessageService, diffKey } from '../../shared/ai/CommitMessageService';
 
 const IDENTITY_EMAIL_DOMAIN = 'gitvault-live.local';
 const DEVICE_ID_FILE = 'ogs-device-id'; // .git/ 하위 — 동기화되지 않고 기기 고정
@@ -42,9 +44,15 @@ export class Committer {
   private commitTimer?: NodeJS.Timeout;
   private syncTimer?: NodeJS.Timeout;
   private stopped = false;
+  /** 커밋 문구 생성기 — 꺼져 있으면 모든 호출이 즉시 no-op. */
+  private readonly ai: CommitMessageService;
 
   constructor(private readonly cfg: DaemonConfig) {
     this.git = simpleGit(cfg.vaultPath, { timeout: { block: GIT_BLOCK_TIMEOUT_MS } });
+    this.ai = new CommitMessageService(
+      () => cfg.ai ?? { enabled: false, backendId: '', model: '', customCommand: '' },
+      (m) => console.log(`[gitvault-live] ${m}`),
+    );
   }
 
   /** repo 보장 → 초기 push(adopt/seed 를 main 에 반영, offline 허용) → 주기 sync 기동. */
@@ -212,7 +220,50 @@ export class Committer {
     await this.git.add(['-A']);
     const status = await this.git.raw(['status', '--porcelain']);
     if (!status.trim()) return;
-    await this.git.commit(`${this.deviceId}: ${nowIso()}`);
+    await this.git.commit(await this.commitMessage());
+  }
+
+  /**
+   * 커밋 문구. AI 가 켜져 있으면 staged diff 를 요약해 `제목 + --stat 본문`, 아니면 기존 `<deviceId>: <ISO>`.
+   *
+   * plugin 과 달리 예열하지 않고 **커밋 직전 인라인**으로 부른다 — daemon 은 기다리는 사용자가 없고,
+   * wip 없이 매 커밋이 main 이력에 그대로 남아 문구의 값어치가 크기 때문이다. 호출이 잦아 부담되면
+   * `DEBOUNCE_MS` 를 늘려 커밋 자체를 묶으면 된다.
+   * 실패·타임아웃은 전부 조용한 폴백 — 커밋을 막지 않는다.
+   */
+  private async commitMessage(): Promise<string | string[]> {
+    const fallback = `${this.deviceId}: ${nowIso()}`;
+    if (!this.ai.isActive) return fallback;
+    try {
+      const collected = await this.collectAiInput();
+      if (!collected) return fallback;
+      const subject = await this.ai.subjectFor(collected.input, BACKGROUND_TIMEOUT_MS);
+      return subject ? [subject, collected.stat] : fallback;
+    } catch (e) {
+      console.log(`[gitvault-live] AI 커밋 문구 생략: ${e instanceof Error ? e.message : String(e)}`);
+      return fallback;
+    }
+  }
+
+  /**
+   * AI 입력 — 방금 stage 된 변경(`diff --cached`)이 곧 이 커밋의 내용이다.
+   * 본문은 `.md` 만 싣고 나머지(이미지·PDF 등)는 경로만 알려준다.
+   */
+  private async collectAiInput(): Promise<{ input: AiInput; stat: string } | null> {
+    const stat = await this.git.raw(['diff', '--cached', '--stat']);
+    if (!stat.trim()) return null;
+    const paths = (await this.git.raw(['diff', '--cached', '--name-only']))
+      .split('\n')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (paths.length === 0) return null;
+    const mdDiff = await this.git.raw(['diff', '--cached', '--', '*.md']);
+    const text = buildAiInput({
+      stat,
+      mdDiff,
+      otherPaths: paths.filter((p) => !p.toLowerCase().endsWith('.md')),
+    });
+    return { input: { key: diffKey(text), text, fileCount: paths.length }, stat: stat.trim() };
   }
 
   /** 로컬 main 을 origin/main 위로 병합 후 push. 경합(non-ff) 시 fetch 부터 재시도. */
