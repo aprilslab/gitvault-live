@@ -2,7 +2,6 @@ import { App, PluginSettingTab, Setting, Notice } from 'obsidian';
 import { simpleGit } from 'simple-git';
 import { hostname, homedir, userInfo } from 'os';
 import type GitSyncPlugin from './main';
-import { detectDaemon, type DaemonStatus } from './sync/DaemonInstall';
 import { CUSTOM_BACKEND_ID, detectBackends } from '../../shared/ai/backends';
 import { BACKEND_CHOICES } from '../../shared/ai/CommitMessageService';
 import { enrichedGitPath } from '../../shared/gitEnv';
@@ -204,33 +203,34 @@ export class GitSyncSettingTab extends PluginSettingTab {
         }),
       );
 
-    // ── 로컬 daemon 토글 + 상태 + 설치 버튼 ──
+    // ── 로컬 daemon: 설치·설정·제거는 gitvault-live CLI 로 위임(runDaemonCommand → runCli). ──
     // Obsidian 종료 후에도 파일 변경을 감지해 origin/main 에 커밋하는 백그라운드 상주 프로세스.
     // 같은 기기에 설치되면 heartbeat lease 로 플러그인과 자동 교대(중복 커밋 없음, INSTALL.md §3-4).
     new Setting(containerEl)
       .setName('로컬 daemon (백그라운드 커밋)')
-      .setDesc('Obsidian 닫혀 있는 동안에도 vault 파일 변경을 감지해 origin/main 에 반영합니다. 켜면 설치, 끄면 제거합니다.')
-      .addToggle((t) =>
-        t.setValue(s.daemonEnabled).onChange(async (v) => {
-          // 토글은 실제 설치상태를 반영한다 — 켜기=설치(remote 필요), 끄기=제거.
-          if (v) {
-            const ok = await this.plugin.enableDaemon();
-            if (!ok) t.setValue(false); // 설치 못 하면 시각적으로 off 로 되돌림
-          } else {
-            await this.plugin.disableDaemon();
-          }
-          this.display(); // 상태·설치 UI 즉시 갱신
+      .setDesc('Obsidian 이 닫혀 있는 동안에도 vault 변경을 origin/main 에 반영합니다. 설치·설정은 gitvault-live CLI 가 처리합니다.')
+      .addButton((b) =>
+        b.setButtonText('설치').onClick(async () => {
+          b.setDisabled(true).setButtonText('설치 중…');
+          await this.plugin.runDaemonCommand(['install']);
+          b.setDisabled(false).setButtonText('설치');
+          this.display();
+        }),
+      )
+      .addButton((b) =>
+        b.setButtonText('설정 동기화').onClick(async () => {
+          await this.plugin.runDaemonCommand(['config']);
+        }),
+      )
+      .addButton((b) =>
+        b.setButtonText('제거').setWarning().onClick(async () => {
+          await this.plugin.runDaemonCommand(['uninstall']);
+          this.display();
         }),
       );
 
-    if (s.daemonEnabled) {
-      const statusRow = new Setting(containerEl).setName('daemon 상태').setDesc('감지 중…');
-      const base = this.plugin.getBasePath() ?? undefined;
-      const refresh = (): void => void detectDaemon(base).then((st) => this.renderDaemonStatus(statusRow, st));
-      refresh();
-      // 로드 직후 자동 설치가 방금 끝났을 수 있어 한 번 더 확인 — 초기 감지가 설치 이전이면 stale 이 남는다.
-      window.setTimeout(refresh, 2500);
-    }
+    const statusRow = new Setting(containerEl).setName('daemon 상태').setDesc('조회 중…');
+    void this.plugin.runDaemonCommand(['status']).then((out) => statusRow.setDesc(out || '조회 실패'));
 
     new Setting(containerEl).setName('표시 · 협업').setHeading();
 
@@ -420,35 +420,5 @@ export class GitSyncSettingTab extends PluginSettingTab {
     } catch {
       return false;
     }
-  }
-
-  /**
-   * daemon 상태에 따라 statusRow 를 갱신 — 설치됨/미설치/미지원.
-   * 미설치면 [지금 설치] 버튼을 노출(플러그인 번들 daemon.js 로 사용자 권한 설치, sudo 불필요).
-   */
-  private renderDaemonStatus(row: Setting, status: DaemonStatus): void {
-    row.clear(); // 재감지로 여러 번 호출됨 — 이전 버튼/설명 제거 후 다시 그린다(멱등).
-    row.setName('daemon 상태');
-    if (status === 'installed') {
-      row.setDesc('✓ 설치됨 (heartbeat lease 로 플러그인과 자동 교대)');
-      return;
-    }
-    if (status === 'unsupported' || status === 'unknown') {
-      row.setDesc(status === 'unsupported' ? '이 플랫폼에서는 감지·자동 설치 미지원' : '감지 실패 — 수동 확인 필요');
-      return;
-    }
-    // status === 'missing'
-    row.setDesc('✗ 미설치. Obsidian 종료 후에도 커밋을 이어가려면 daemon 을 설치하세요.');
-    row.addButton((b) =>
-      b
-        .setButtonText('지금 설치')
-        .setCta()
-        .onClick(async () => {
-          b.setDisabled(true).setButtonText('설치 중…');
-          await this.plugin.enableDaemon(); // remote 없으면 내부에서 안내 후 무동작
-          b.setDisabled(false).setButtonText('지금 설치');
-          this.display(); // 상태 재감지
-        }),
-    );
   }
 }

@@ -11,6 +11,7 @@ import {
   detectDisplayName,
 } from './settings';
 import { GitManager, isNetworkError } from './git/GitManager';
+import { runCli } from './sync/DaemonInstall';
 import { CommitMessageService } from '../../shared/ai/CommitMessageService';
 import { cleanupToMainSync } from './git/shutdown';
 import { AutoSync } from './sync/AutoSync';
@@ -122,6 +123,15 @@ export default class GitSyncPlugin extends Plugin {
         void this.refreshLineBlame();
       },
     });
+    const daemonCommands: Array<[string, string, string[]]> = [
+      ['ogs-daemon-install', 'daemon 설치 (백그라운드 동기화)', ['install']],
+      ['ogs-daemon-config', 'daemon 설정 동기화', ['config']],
+      ['ogs-daemon-status', 'daemon 상태 보기', ['status']],
+      ['ogs-daemon-uninstall', 'daemon 제거', ['uninstall']],
+    ];
+    for (const [id, name, args] of daemonCommands) {
+      this.addCommand({ id, name: `GitVault Live: ${name}`, callback: () => void this.runDaemonCommand(args) });
+    }
     // Cmd/Ctrl+S 는 위 registerEditorExtension 의 saveKeymap(Prec.highest)이 처리한다.
 
     // 활성 노트 전환 시 데코레이션 재계산. active-leaf-change 는 같은 탭 내 파일 전환(link/뒤로가기)엔
@@ -312,6 +322,19 @@ export default class GitSyncPlugin extends Plugin {
   private daemonSrcPath(base: string): string {
     const dir = this.manifest.dir ?? join('.obsidian', 'plugins', this.manifest.id);
     return join(base, dir, 'daemon.js');
+  }
+
+  /** CLI 를 실행하고 결과를 토스트로 보여준다. 설정 화면 버튼과 커맨드가 함께 쓴다. */
+  async runDaemonCommand(args: string[]): Promise<string> {
+    const base = this.getBasePath();
+    if (!base) {
+      this.toast('데스크톱 전용 기능입니다.');
+      return '';
+    }
+    const target = args[0] === 'status' ? args : [...args, base];
+    const res = await runCli(target, { pluginDir: dirname(this.daemonSrcPath(base)) });
+    this.toast(res.output || (res.ok ? '완료' : '실패'));
+    return res.output;
   }
 
   /**
