@@ -59,7 +59,7 @@ daemon.js 자기 자신이라 `config` 를 돌려도 코드가 새로 갱신되�
 셈) — **설정 재적용**일 뿐 코드 재배포가 아니다. 새 빌드로 실제 코드를 바꾸려면 여전히 아래처럼
 수동으로 daemon.js 를 먼저 교체해야 한다.
 
-- 데스크톱 플러그인: `plugin/{main.js,daemon.js}` 를 각 vault `.obsidian/plugins/gitvault-live/` 로 복사(data.json·manifest·styles 는 유지) → Obsidian 플러그인 리로드 필요(코드 반영).
+- 데스크톱 플러그인: `plugin/{main.js,daemon.js,cli.js}` 를 각 vault `.obsidian/plugins/gitvault-live/` 로 복사(data.json·manifest·styles 는 유지) → Obsidian 플러그인 리로드 필요(코드 반영). **`cli.js` 를 빠뜨리면** 설정 화면의 설치/설정동기화/제거 버튼과 daemon 커맨드가 전부 "cli.js 가 없습니다" 로 실패한다 — 플러그인은 daemon 작업을 전적으로 이 번들에 위임한다.
 - 로컬 daemon(macOS launchd): `~/Library/Application Support/gitvault-live/daemon.js` 교체 후 `launchctl kickstart -k gui/$UID/com.gitvault-live.<name>`.
 - 서버 daemon(systemd): `daemon/dist/index.js` → `/opt/gitvault-live/daemon.js` 복사 후 `sudo systemctl restart gitvault-live@<name>`.
 
