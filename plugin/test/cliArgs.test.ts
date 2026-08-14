@@ -1,5 +1,5 @@
-import { parseArgs, run } from '../../daemon/src/cli';
-import { mkdtempSync, mkdirSync, rmSync } from 'fs';
+import { fallbackNodeEnv, parseArgs, run } from '../../daemon/src/cli';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -87,6 +87,30 @@ function main(): void {
   const r = parseArgs(['install', '/v/sue', '--debounce', '0'], '/cwd');
   assert(r.debounceMs === 0, '--debounce 0 은 debounceMs === 0 으로 파싱됨(undefined 아님)');
 
+  // I5: 모르는 옵션을 조용히 버리면 `--sytem` 오타가 USER 모드 설치로 진행되고, 그 설치의
+  // '반대 모드 정리' 가 멀쩡히 돌던 system 설치를 지운다 — 사용법 오류로 막는다.
+  const s = parseArgs(['install', '/v/sue', '--sytem'], '/cwd');
+  assert(!!s.error, 'I5: 알 수 없는 옵션은 error');
+  assert(s.error!.includes('--sytem'), 'I5: 문제의 토큰을 그대로 알려준다');
+  assert(s.error!.includes('알 수 없는 옵션'), 'I5: 한국어 안내');
+  assert(s.mode === 'user', 'I5: 오타가 system 모드로 해석되지 않는다');
+
+  const t = parseArgs(['uninstall', '/v/sue', '-x'], '/cwd');
+  assert(!!t.error && t.error.includes('-x'), 'I5: 짧은 미지원 플래그도 거부');
+
+  const u = parseArgs(['status', '--all'], '/cwd');
+  assert(!!u.error, 'I5: 존재하지 않는 옵션은 명령과 무관하게 거부');
+
+  // C2: Electron 폴백일 때만 ELECTRON_RUN_AS_NODE 를 심는다(진짜 node 에는 불필요).
+  assert(
+    fallbackNodeEnv({ isElectron: true }).ELECTRON_RUN_AS_NODE === '1',
+    'C2: Electron 폴백이면 ELECTRON_RUN_AS_NODE=1',
+  );
+  assert(
+    Object.keys(fallbackNodeEnv({ isElectron: false })).length === 0,
+    'C2: 일반 node 면 추가 env 없음',
+  );
+
   console.log('CLI ARGS OK');
 }
 
@@ -122,13 +146,14 @@ function testRunDaemonSrcGate(): void {
         assert(!out.join('\n').includes('daemon.js 원본을 찾을 수 없습니다'), 'logs 는 daemonSrc 오류를 내지 않음');
       }
 
-      // uninstall: 설치된 인스턴스가 없어도(정상 상황) daemonSrc 오류 없이 "설치된 daemon 이 없습니다" 로 안내한다.
+      // uninstall: daemonSrc 게이트를 타지 않는다. 다만 지울 대상이 없으면 그건 실행 실패(1)다 —
+      // 스펙의 "실행 실패 1" 대로, 아무것도 못 지웠는데 0 으로 끝나면 스크립트가 성공으로 오해한다.
       {
         const out: string[] = [];
         const code = run(['uninstall', vault], { cwd: root, out: (s) => out.push(s), deps: makeDeps(home) });
-        assert(code === 0, 'uninstall 은 GITVAULT_DAEMON_SRC 없이도 성공 종료');
         assert(!out.join('\n').includes('daemon.js 원본을 찾을 수 없습니다'), 'uninstall 은 daemonSrc 오류를 내지 않음');
-        assert(out.join('\n').includes('설치된 daemon 이 없습니다'), 'uninstall 은 파일 삭제만 시도하고 미설치를 정상 안내');
+        assert(out.join('\n').includes('설치된 daemon 이 없습니다'), 'uninstall 은 미설치를 한국어로 안내');
+        assert(code === 1, 'I2: 미설치 uninstall 은 1 로 끝난다(0 이 아님)');
       }
 
       // install: daemon.js 를 실제로 복사해야 하므로 daemonSrc 가 없으면 여전히 깔끔하게 실패해야 한다.
@@ -157,5 +182,71 @@ function testRunDaemonSrcGate(): void {
   }
 }
 
+/**
+ * 종료코드 계약 검증 (docs/CLI.md: 성공 0, 사용법 오류 2, 실행 실패 1).
+ * 스크립트·플러그인이 이 코드로만 성패를 판단하므로, 여기가 거짓말하면 실패가 조용히 묻힌다.
+ */
+function testRunExitCodes(): void {
+  const root = mkdtempSync(join(tmpdir(), 'ogs-cli-exit-'));
+  try {
+    const home = join(root, 'home');
+    mkdirSync(home);
+    const vault = join(root, 'vault');
+    mkdirSync(vault);
+    const daemonSrc = join(root, 'daemon.js');
+    writeFileSync(daemonSrc, '// daemon');
+
+    // I5: 오타 옵션은 사용법 오류(2) — 조용히 무시하고 설치가 진행되면 안 된다.
+    {
+      const out: string[] = [];
+      const code = run(['install', vault, '--sytem'], {
+        cwd: root,
+        out: (s) => out.push(s),
+        deps: makeDeps(home, daemonSrc),
+      });
+      assert(code === 2, 'I5: 알 수 없는 옵션은 종료코드 2');
+      assert(out.join('\n').includes('--sytem'), 'I5: 어떤 토큰이 문제인지 출력');
+      assert(!out.join('\n').includes('서비스 등록'), 'I5: 설치가 진행되지 않는다');
+    }
+
+    // 인자 없이 부르면 사용법만 보여주고 0 (기존 동작 유지).
+    {
+      const out: string[] = [];
+      const code = run([], { cwd: root, out: (s) => out.push(s), deps: makeDeps(home, daemonSrc) });
+      assert(code === 0, '인자 없는 호출은 사용법 안내 후 0');
+    }
+
+    // 알 수 없는 명령도 사용법 오류(2).
+    {
+      const out: string[] = [];
+      const code = run(['bogus'], { cwd: root, out: (s) => out.push(s), deps: makeDeps(home, daemonSrc) });
+      assert(code === 2, '알 수 없는 명령은 종료코드 2');
+    }
+
+    // I2: 서비스 기동이 실패했는데 0 으로 끝내면 "설치됐는데 안 도는" 상태가 그대로 성공으로 보인다.
+    {
+      const out: string[] = [];
+      const failing = {
+        ...makeDeps(home, daemonSrc),
+        runner: {
+          run: (cmd: string, args: string[]) => ({
+            ok: !args.includes('restart'),
+            out: args.includes('restart') ? 'Job for gitvault-live@vault.service failed' : '',
+          }),
+        },
+      };
+      const code = run(['install', vault], { cwd: root, out: (s) => out.push(s), deps: failing });
+      assert(code === 1, 'I2: 서비스 기동 실패 시 종료코드 1');
+      assert(out.join('\n').includes('명령 실패'), 'I2: 실패한 명령을 출력에 남긴다');
+      assert(out.join('\n').includes('Job for'), 'I2: 명령 출력도 함께 보여준다');
+    }
+
+    console.log('CLI RUN EXIT CODE OK');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 main();
 testRunDaemonSrcGate();
+testRunExitCodes();

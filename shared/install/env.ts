@@ -5,7 +5,8 @@
  * 키를 재사용한다. data.json 은 읽기 전용으로만 다룬다 — 쓰면 Obsidian 이 메모리 상태로 덮어써 사라진다.
  */
 import { readFileSync } from 'fs';
-import { join } from 'path';
+import { dirname, join } from 'path';
+import { standardToolPaths } from '../gitEnv';
 
 export interface VaultSettings {
   deviceId?: string;
@@ -27,6 +28,20 @@ export function readVaultSettings(vaultPath: string): VaultSettings {
   } catch {
     return {};
   }
+}
+
+/**
+ * 서비스(launchd/systemd)에 심을 PATH.
+ *
+ * launchd 는 `/usr/bin:/bin:/usr/sbin:/sbin` 만 주고 systemd 도 그에 준한다 — 그대로 두면 daemon 이
+ * `/opt/homebrew/bin` 의 `git-lfs`(CLAUDE.md 의 Electron 최소 PATH 함정과 같은 부류)와 `~/.local/bin`
+ * 의 AI CLI 를 못 찾아 조용히 실패한다. node 실행부 디렉터리를 맨 앞에 두고(그 node 로 깔린 도구가
+ * 우선), 표준 도구 경로 + sbin 을 잇는다. 목록은 shared/gitEnv.ts 하나에서 가져온다.
+ */
+export function servicePathEnv(nodeProgram: string, home: string): string {
+  const nodeDir = nodeProgram ? dirname(nodeProgram) : '';
+  const list = [nodeDir, ...standardToolPaths(home), '/usr/sbin', '/sbin'];
+  return list.filter((p, i) => p && p !== '.' && list.indexOf(p) === i).join(':');
 }
 
 export function deriveEnv(opts: {

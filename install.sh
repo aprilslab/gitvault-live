@@ -128,12 +128,9 @@ if [ -n "$REMOTE" ]; then
   fi
 fi
 
-# 재설치: systemd 는 enable --now 가 이미 실행 중인 서비스를 재시작하지 않아, 먼저 멈추지 않으면
-# 옛 daemon.js 코드가 계속 돈다(CLI install 은 파일만 새로 써서 등록할 뿐, 재시작은 안 함).
-# macOS 는 CLI 의 install() 이 launchctl unload→load 를 항상 수행해 별도 정지가 필요 없다.
-if [ "$OS" = "Linux" ] && have systemctl; then
-  sudo systemctl disable --now "gitvault-live@$NAME" 2>/dev/null || true
-fi
+# 재설치 시 옛 코드가 계속 도는 문제(systemd 의 `enable --now` 는 실행 중 유닛을 재시작하지 않는다)는
+# 이제 CLI 가 직접 `systemctl restart` 로 처리한다 — 여기서 미리 멈출 필요가 없다.
+# macOS 도 CLI 의 install() 이 launchctl unload→load 를 항상 수행한다.
 
 # CLI 를 PATH 에 심고, 설치·설정은 CLI 에 위임한다(플러그인과 같은 코드 경로 — parity 유지).
 CLI_DIR="$HOME/.local/bin"
@@ -156,6 +153,12 @@ chmod +x "$CLI_DIR/gitvault-live"
 # --system: install.sh 는 sudo 로 /opt·/etc(또는 macOS /Library/LaunchDaemons)에 설치하는
 # 서버 경로이므로 항상 system 모드로 위임한다. 그 경로들에 쓰려면 CLI 프로세스 자체가 root 여야
 # 하므로 sudo 로 감싼다. `sudo env VAR=val cmd` 는 sudoers env_keep 설정과 무관하게 항상 전달된다.
-sudo env GITVAULT_DAEMON_SRC="$PWD/daemon/dist/index.js" \
+#
+# [CRITICAL] HOME 도 함께 넘긴다. Linux 의 기본 sudoers 는 HOME 을 /root 로 바꾸는데, 그러면 CLI 가
+# `/root/.config/gitvault-live` 를 스캔해 **사용자 모드로 깔린 같은 vault 를 못 본다** → "한 vault
+# 한 모드" 보장이 깨져 user 유닛과 system 유닛이 같은 vault 를 동시에 커밋한다. 유닛에 심는
+# `Environment=HOME=` 과 `--purge` 대상(~/.local/bin)도 같은 값을 따른다.
+# (macOS 의 sudoers 는 HOME 을 보존해 이 문제가 안 보인다 — 여기서만 터진다.)
+sudo env HOME="$HOME" GITVAULT_DAEMON_SRC="$PWD/daemon/dist/index.js" \
   "$CLI_DIR/gitvault-live" install "$VAULT" --system
 echo "✓ daemon 설치 완료 (system 모드) — 상태: gitvault-live status   로그: gitvault-live logs \"$VAULT\" -f"

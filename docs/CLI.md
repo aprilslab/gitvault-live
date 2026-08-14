@@ -41,6 +41,10 @@ gitvault-live logs [<vault>] [-f]
 - `--remote`/`--device`/`--debounce` 는 **`install` 전용** — `config` 는 받지 않는다(항상 data.json 을
   다시 읽는다). data.json 이 없는 vault(플러그인 미설치 서버)에서 env 를 인자로만 채울 때 쓴다.
 - 종료코드: 성공 0, 사용법 오류 2, 실행 실패 1. 출력은 사람이 읽는 텍스트 — 플러그인이 그대로 보여준다.
+  - **사용법 오류(2)**: 알 수 없는 명령·옵션(오타 `--sytem` 포함), 값이 빠진 옵션. 인자를 아예 안 주면
+    사용법만 보여주고 0.
+  - **실행 실패(1)**: `launchctl load`·`systemctl enable/restart` 실패, `config`/`uninstall` 대상 미설치.
+    실패한 명령줄과 그 출력을 그대로 찍는다 — daemon 이 안 도는데 성공으로 끝나는 일이 없어야 한다.
 
 `status` 출력 예:
 
@@ -76,6 +80,19 @@ OS 관행은 유지한다(macOS 의 Application Support 를 `~/.local/share` 로
 | `DEVICE_ID` | data.json `deviceId` |
 | `REMOTE` | data.json `repoUrl` — **토큰 없는 URL** |
 | `AI_COMMIT` / `AI_BACKEND` / `AI_MODEL` / `AI_COMMAND` | data.json `aiCommitEnabled` 외 |
+| `PATH` | node 실행부 디렉터리 + 표준 도구 경로 (`shared/gitEnv.ts` 목록 재사용) |
+| `ELECTRON_RUN_AS_NODE` | node 를 못 찾아 Obsidian(Electron) 바이너리로 폴백했을 때만 |
+
+launchd·systemd 는 `/usr/bin:/bin` 수준의 최소 PATH 로 서비스를 띄운다 — 그대로 두면 daemon 이
+`git-lfs`(CLAUDE.md 의 Electron 최소 PATH 함정)와 `~/.local/bin` 의 AI CLI 를 못 찾아 조용히 실패한다.
+`ELECTRON_RUN_AS_NODE` 가 빠지면 launchd 가 `KeepAlive` 로 Obsidian 앱 자체를 무한 재기동한다.
+
+`--system` 유닛은 `User=`·`Environment=HOME=`·`NoNewPrivileges=true` 를 심는다. root 로 돌면 일반
+사용자 소유 vault 에서 git 이 "dubious ownership" 으로 매 사이클 중단하고 `.git` 이 root 소유로 오염된다.
+`systemd --user` 유닛은 이미 그 사용자로 돌므로 `User=` 를 넣지 않는다.
+
+Linux 는 설정을 다시 심은 뒤 **`systemctl restart`** 로 기동한다 — `enable --now` 는 이미 도는 유닛을
+재시작하지 않아 `config` 로 바꾼 설정이 반영되지 않았다.
 
 **토큰은 어떤 경우에도 daemon 에 심지 않는다** — 인증은 기기의 git credential helper·SSH 키를 재사용한다.
 `data.json` 은 읽기만 하고 **쓰지 않는다**: Obsidian 이 켜져 있으면 메모리 상태로 덮어써 사라진다.

@@ -94,14 +94,26 @@ function listDarwin(home: string, runner: Runner): Instance[] {
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/**
+ * 인스턴스 하나의 실행 여부. `systemctl is-active` 로 **인스턴스마다** 묻는다.
+ *
+ * `list-units --all` 로는 안 된다 — 그 목록에는 로드만 되고 멈춰 있는(inactive/failed) 유닛도 들어가서
+ * 멈춘 daemon 을 '실행 중' 으로 보고한다. `status` 는 "내 vault 가 동기화되고 있나?" 에 답하는
+ * 유일한 화면이라 여기서 틀리면 사용자가 멈춘 걸 모른다.
+ */
+function isActive(runner: Runner, mode: InstallMode, name: string): boolean {
+  const scope = mode === 'user' ? ['--user'] : [];
+  const r = runner.run('systemctl', [...scope, 'is-active', `gitvault-live@${name}.service`]);
+  // is-active 는 멈춰 있으면 비-0 으로 끝나므로 종료코드만으로도 판정되지만, 출력까지 확인해
+  // Runner 구현(권한 오류 등으로 빈 출력)에 흔들리지 않게 한다.
+  return r.out.trim().split('\n')[0] === 'active';
+}
+
 function listLinux(home: string, runner: Runner): Instance[] {
   const sources: Array<{ dir: string; mode: InstallMode }> = [
     { dir: join(home, '.config', 'gitvault-live'), mode: 'user' },
     { dir: '/etc/gitvault-live', mode: 'system' },
   ];
-  const userUnits = runner.run('systemctl', ['--user', 'list-units', '--no-pager', '--all']).out;
-  const sysUnits = runner.run('systemctl', ['list-units', '--no-pager', '--all']).out;
-
   const out: Instance[] = [];
   for (const { dir, mode } of sources) {
     if (!existsSync(dir)) continue;
@@ -129,16 +141,14 @@ function listLinux(home: string, runner: Runner): Instance[] {
             return [l.slice(0, i), l.slice(i + 1)] as [string, string];
           }),
       );
-      const units = mode === 'user' ? userUnits : sysUnits;
       const backend = kv.get('AI_BACKEND');
-      const serviceName = `gitvault-live@${name}.service`;
       out.push({
         name,
         vaultPath: kv.get('VAULT_PATH') ?? '',
         mode,
         servicePath: resolvePaths({ mode, platform: 'linux', name, home }).servicePath,
         daemonJs: resolvePaths({ mode, platform: 'linux', name, home }).daemonJs,
-        running: units.includes(serviceName),
+        running: isActive(runner, mode, name),
         ai: kv.get('AI_COMMIT') === '1' && backend ? backend : '꺼짐',
       });
     }

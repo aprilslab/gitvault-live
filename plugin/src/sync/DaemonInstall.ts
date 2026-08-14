@@ -76,8 +76,12 @@ export async function runCli(
     });
     return { ok: true, output: (stdout + stderr).trim() };
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    return { ok: false, output: msg };
+    // CLI 는 실패 사유를 **stdout 한국어 문장**으로 찍고 종료코드로만 실패를 알린다(예: 서비스 기동
+    // 실패, 미설치). execFile 의 Error.message 에는 stdout 이 안 들어가므로 직접 꺼내야 사용자가
+    // 무엇이 잘못됐는지 본다 — 안 그러면 "Command failed" 만 뜬다.
+    const err = e as { stdout?: string; stderr?: string };
+    const captured = `${err.stdout ?? ''}${err.stderr ?? ''}`.trim();
+    return { ok: false, output: captured || (e instanceof Error ? e.message : String(e)) };
   }
 }
 

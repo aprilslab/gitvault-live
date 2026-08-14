@@ -80,7 +80,11 @@ export function parseArgs(argv: string[], cwd: string): ParsedArgs {
       i++;
       if (v !== undefined && /^\d+$/.test(v)) debounceMs = Number(v);
       // 숫자가 아니면 조용히 무시(크래시 금지) — debounceMs 는 undefined 로 남는다.
-    } else if (!a.startsWith('-')) {
+    } else if (a.startsWith('-')) {
+      // [CRITICAL] 모르는 옵션을 조용히 버리면 안 된다 — `install --sytem` 오타는 USER 모드로 설치되고,
+      // 그 설치의 '반대 모드 정리' 가 멀쩡히 돌던 system 설치를 지워버린다(동기화가 조용히 멈춘다).
+      optionError = `알 수 없는 옵션: ${a}\n\n${USAGE}`;
+    } else {
       positional.push(a);
     }
   }
@@ -111,12 +115,39 @@ const realRunner: Runner = {
   },
 };
 
-/** daemon 을 돌릴 node 경로. 없으면 현재 프로세스 실행 파일. */
-function resolveNodeProgram(): string {
+/**
+ * 폴백으로 현재 실행 파일을 쓸 때 필요한 추가 env.
+ *
+ * [CRITICAL] 플러그인은 번들 cli.js 를 **Obsidian(Electron) 바이너리**로 실행한다(nvm·asdf 로만 node 를
+ * 깐 흔한 환경). 그때 `process.execPath` 는 Obsidian 이라, `ELECTRON_RUN_AS_NODE=1` 없이 서비스로
+ * 등록하면 launchd 가 KeepAlive 로 **Obsidian 앱 전체를 무한 재기동**하고 daemon 은 영영 안 돈다.
+ * 순수 함수로 빼서 실제 Electron 없이도 검증한다.
+ */
+export function fallbackNodeEnv(o: { isElectron: boolean }): Record<string, string> {
+  return o.isElectron ? { ELECTRON_RUN_AS_NODE: '1' } : {};
+}
+
+/**
+ * daemon 을 돌릴 node 실행부. PATH 조회 → 흔한 절대경로 → 현재 실행 파일 순.
+ * PATH 조회를 맨 앞에 두는 이유는 nvm/asdf 처럼 절대경로 목록에 없는 곳의 node 를 살리기 위해서다.
+ */
+function resolveNodeProgram(): { program: string; env: Record<string, string> } {
+  const found = spawnSync('bash', ['-c', 'command -v node'], { encoding: 'utf8' });
+  const fromPath = (found.stdout ?? '').trim().split('\n')[0];
+  if (!found.error && fromPath && existsSync(fromPath)) return { program: fromPath, env: {} };
+
   for (const p of ['/opt/homebrew/bin/node', '/usr/local/bin/node', '/usr/bin/node']) {
-    if (existsSync(p)) return p;
+    if (existsSync(p)) return { program: p, env: {} };
   }
-  return process.execPath;
+
+  const isElectron = !!(process.versions as { electron?: string }).electron ||
+    process.env.ELECTRON_RUN_AS_NODE === '1';
+  return { program: process.execPath, env: fallbackNodeEnv({ isElectron }) };
+}
+
+/** 유닛에 심을 실행 사용자. sudo 로 불렸으면 원래 사용자(SUDO_USER)가 vault 소유자다. */
+function resolveServiceUser(): string {
+  return process.env.SUDO_USER || process.env.USER || process.env.LOGNAME || '';
 }
 
 export function run(
@@ -126,14 +157,18 @@ export function run(
   const args = parseArgs(argv, io.cwd);
   if (args.error) {
     io.out(args.error);
-    return args.command ? 2 : 0;
+    // 인자를 아예 안 준 경우(순수 사용법 안내)만 0 — 잘못된 명령·옵션은 사용법 오류라 2.
+    return args.error === USAGE ? 0 : 2;
   }
 
+  const node = resolveNodeProgram();
   const deps: ManagerDeps = {
     platform: process.platform,
     home: homedir(),
     runner: realRunner,
-    nodeProgram: resolveNodeProgram(),
+    nodeProgram: node.program,
+    nodeEnv: node.env,
+    serviceUser: resolveServiceUser(),
     // 기본값: 이 CLI 와 같은 디렉터리의 daemon.js (번들 배포 형태)
     daemonSrc: process.env.GITVAULT_DAEMON_SRC ?? '',
     ...io.deps,
@@ -168,9 +203,9 @@ export function run(
     if (args.command === 'uninstall') {
       // uninstall 은 파일 삭제·서비스 정지만 한다 — daemon.js 원본을 복사하지 않으므로
       // GITVAULT_DAEMON_SRC 가 없어도(터미널 wrapper 가 세팅 못 하는 경우 포함) 동작해야 한다.
-      const log = uninstall({ deps, vaultPath: args.vaultPath, purge: args.purge });
-      io.out(log.join('\n'));
-      return 0;
+      const res = uninstall({ deps, vaultPath: args.vaultPath, purge: args.purge });
+      io.out(res.log.join('\n'));
+      return res.ok ? 0 : 1;
     }
 
     // install/config 만 daemon.js 번들을 실제로 복사한다(configure() 도 내부에서 install() 을 호출).
@@ -179,7 +214,7 @@ export function run(
       return 1;
     }
 
-    const log =
+    const res =
       args.command === 'install'
         ? install({
             deps,
@@ -190,8 +225,9 @@ export function run(
             debounceMs: args.debounceMs,
           })
         : configure({ deps, vaultPath: args.vaultPath });
-    io.out(log.join('\n'));
-    return 0;
+    io.out(res.log.join('\n'));
+    // [CRITICAL] 서비스 기동 실패를 0 으로 끝내면 "설치 성공인데 daemon 은 안 도는" 상태가 된다.
+    return res.ok ? 0 : 1;
   } catch (e) {
     io.out(`실패: ${e instanceof Error ? e.message : String(e)}`);
     return 1;

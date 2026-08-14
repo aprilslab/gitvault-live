@@ -9,7 +9,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { InstallMode, instanceName, resolvePaths } from './paths';
-import { deriveEnv, readVaultSettings } from './env';
+import { deriveEnv, readVaultSettings, servicePathEnv } from './env';
 import { darwinPlist, envFileContent, systemdUnit } from './units';
 import { Instance, Runner, listInstances } from './inventory';
 
@@ -19,8 +19,43 @@ export interface ManagerDeps {
   runner: Runner;
   /** daemon 을 실행할 node 경로. */
   nodeProgram: string;
+  /** node 실행부가 요구하는 추가 env — Electron 을 node 로 쓸 때의 `ELECTRON_RUN_AS_NODE=1` 등. */
+  nodeEnv?: Record<string, string>;
+  /** system 모드 유닛에 심을 실행 사용자(= 설치를 부른 사용자). user 모드는 쓰지 않는다. */
+  serviceUser?: string;
   /** 복사해 올 daemon.js 원본(번들 산출물). */
   daemonSrc: string;
+}
+
+/**
+ * 설치·설정·제거의 결과.
+ *
+ * [CRITICAL] `ok` 를 반드시 호출측(CLI)이 종료코드로 반영해야 한다 — 예전에는 `launchctl load`·
+ * `systemctl enable` 실패를 버리고 "서비스 등록: …" 를 찍은 뒤 0 으로 끝나, **daemon 이 안 도는데
+ * 설치 성공으로 보이는** 최악의 실패 방식이었다(동기화가 조용히 멈춘다).
+ */
+export interface ManagerResult {
+  ok: boolean;
+  log: string[];
+}
+
+/**
+ * 서비스 명령 실행. 실패하면 명령줄과 출력을 로그에 남기고 false 를 돌려준다.
+ * `tolerate` 는 "없는 것을 멈추는" 최선노력 명령용(예: 아직 로드 안 된 plist 의 unload) — 실패해도
+ * 설치 자체는 성공이므로 ok 를 떨어뜨리지 않는다.
+ */
+function runStep(
+  deps: ManagerDeps,
+  log: string[],
+  cmd: string,
+  args: string[],
+  opts?: { tolerate?: boolean },
+): boolean {
+  const r = deps.runner.run(cmd, args);
+  if (r.ok || opts?.tolerate) return true;
+  const out = r.out.trim();
+  log.push(`명령 실패: ${[cmd, ...args].join(' ')}${out ? `\n${out}` : ''}`);
+  return false;
 }
 
 export function install(o: {
@@ -30,16 +65,19 @@ export function install(o: {
   deviceId?: string;
   remote?: string;
   debounceMs?: number;
-}): string[] {
+}): ManagerResult {
   const { deps, vaultPath, mode } = o;
   const name = instanceName(vaultPath);
   const log: string[] = [];
+  let ok = true;
 
   // 반대 모드가 이미 있으면 먼저 정리 — 한 vault 에 두 모드가 동시에 뜨면 같은 vault 를 두 번 커밋한다.
   const other = listInstances(deps).find((i) => i.name === name && i.mode !== mode);
   if (other) {
     log.push(`기존 ${other.mode} 모드 설치를 정리합니다`);
-    log.push(...removeInstance(deps, other, false));
+    const removed = removeInstance(deps, other, false);
+    log.push(...removed.log);
+    ok = ok && removed.ok;
   }
 
   const paths = resolvePaths({ mode, platform: deps.platform, name, home: deps.home });
@@ -47,13 +85,19 @@ export function install(o: {
   copyFileSync(deps.daemonSrc, paths.daemonJs);
   log.push(`daemon.js 설치: ${paths.daemonJs}`);
 
-  const env = deriveEnv({
-    vaultPath,
-    settings: readVaultSettings(vaultPath),
-    deviceId: o.deviceId,
-    remote: o.remote,
-    debounceMs: o.debounceMs,
-  });
+  // 서비스 env = vault 설정에서 도출한 값 + node 실행부 요구 env(Electron-as-node) + 보강 PATH.
+  // PATH 는 마지막에 둬서 다른 출처가 덮지 않게 한다(최소 PATH 로 뜨면 git-lfs·AI CLI 를 못 찾는다).
+  const env = {
+    ...deriveEnv({
+      vaultPath,
+      settings: readVaultSettings(vaultPath),
+      deviceId: o.deviceId,
+      remote: o.remote,
+      debounceMs: o.debounceMs,
+    }),
+    ...(deps.nodeEnv ?? {}),
+    PATH: servicePathEnv(deps.nodeProgram, deps.home),
+  };
 
   if (deps.platform === 'darwin') {
     mkdirSync(dirname(paths.servicePath), { recursive: true });
@@ -67,8 +111,9 @@ export function install(o: {
         logFile: paths.logFile,
       }),
     );
-    deps.runner.run('launchctl', ['unload', paths.servicePath]);
-    deps.runner.run('launchctl', ['load', paths.servicePath]);
+    // unload 는 아직 로드 안 됐으면 실패하는 게 정상 — 최선노력.
+    runStep(deps, log, 'launchctl', ['unload', paths.servicePath], { tolerate: true });
+    ok = runStep(deps, log, 'launchctl', ['load', paths.servicePath]) && ok;
   } else {
     if (paths.envFile) {
       mkdirSync(dirname(paths.envFile), { recursive: true });
@@ -82,30 +127,38 @@ export function install(o: {
         daemonJs: paths.daemonJs,
         envFileTemplate: mode === 'system' ? '/etc/gitvault-live/%i.env' : '%h/.config/gitvault-live/%i.env',
         system: mode === 'system',
+        user: deps.serviceUser,
+        home: deps.home,
       }),
     );
     const sc = mode === 'system' ? ['systemctl'] : ['systemctl', '--user'];
-    deps.runner.run(sc[0], [...sc.slice(1), 'daemon-reload']);
-    deps.runner.run(sc[0], [...sc.slice(1), 'enable', '--now', `gitvault-live@${name}`]);
+    ok = runStep(deps, log, sc[0], [...sc.slice(1), 'daemon-reload']) && ok;
+    // enable 은 부팅 시 자동기동 심볼릭 링크만 만든다(`--now` 를 쓰지 않는다).
+    // [CRITICAL] `enable --now` 는 **이미 도는 유닛을 재시작하지 않는다** — config 로 설정을 바꿔도
+    // 옛 env 를 물고 있는 프로세스가 계속 돌아 변경이 조용히 반영되지 않았다. 기동은 restart 로 한다
+    // (멈춰 있으면 그냥 시작된다).
+    ok = runStep(deps, log, sc[0], [...sc.slice(1), 'enable', `gitvault-live@${name}`]) && ok;
+    ok = runStep(deps, log, sc[0], [...sc.slice(1), 'restart', `gitvault-live@${name}`]) && ok;
   }
   log.push(`서비스 등록: ${paths.servicePath}`);
-  return log;
+  return { ok, log };
 }
 
 /** 설정만 다시 심고 재시작한다(재설치 없이). */
-export function configure(o: { deps: ManagerDeps; vaultPath: string }): string[] {
+export function configure(o: { deps: ManagerDeps; vaultPath: string }): ManagerResult {
   const { deps, vaultPath } = o;
   const name = instanceName(vaultPath);
   const found = listInstances(deps).find((i) => i.name === name);
-  if (!found) return [`설치된 daemon 이 없습니다: ${name} — 먼저 install 하세요`];
+  // 설치가 없으면 갱신할 대상이 없다 = 실패(0 으로 끝내면 스크립트가 성공으로 오해한다).
+  if (!found) return { ok: false, log: [`설치된 daemon 이 없습니다: ${name} — 먼저 install 하세요`] };
   return install({ deps, vaultPath, mode: found.mode });
 }
 
-export function uninstall(o: { deps: ManagerDeps; vaultPath: string; purge?: boolean }): string[] {
+export function uninstall(o: { deps: ManagerDeps; vaultPath: string; purge?: boolean }): ManagerResult {
   const { deps, vaultPath } = o;
   const name = instanceName(vaultPath);
   const target = listInstances(deps).find((i) => i.name === name);
-  if (!target) return [`설치된 daemon 이 없습니다: ${name}`];
+  if (!target) return { ok: false, log: [`설치된 daemon 이 없습니다: ${name}`] };
   return removeInstance(deps, target, o.purge ?? false);
 }
 
@@ -117,8 +170,9 @@ export function uninstall(o: { deps: ManagerDeps; vaultPath: string; purge?: boo
  * 들어가지 않는다) 같은 모드의 다른 인스턴스가 그 파일을 공유해서 쓴다. macOS 는 plist 경로 자체에
  * 인스턴스 이름이 들어가 항상 유일하므로, 이 가드를 걸어도 기존 동작(항상 삭제)이 그대로 유지된다.
  */
-function removeInstance(deps: ManagerDeps, target: Instance, purge: boolean): string[] {
+function removeInstance(deps: ManagerDeps, target: Instance, purge: boolean): ManagerResult {
   const log: string[] = [];
+  let ok = true;
   const paths = resolvePaths({
     mode: target.mode,
     platform: deps.platform,
@@ -126,11 +180,15 @@ function removeInstance(deps: ManagerDeps, target: Instance, purge: boolean): st
     home: deps.home,
   });
 
+  // 중지·등록해제는 최선노력이다 — 이미 멈춰 있거나 로드 안 된 경우가 정상 경로에 있고, 여기서 실패해도
+  // 이어지는 파일 삭제로 제거 자체는 완료된다.
   if (deps.platform === 'darwin') {
-    deps.runner.run('launchctl', ['unload', target.servicePath]);
+    runStep(deps, log, 'launchctl', ['unload', target.servicePath], { tolerate: true });
   } else {
     const sc = target.mode === 'system' ? ['systemctl'] : ['systemctl', '--user'];
-    deps.runner.run(sc[0], [...sc.slice(1), 'disable', '--now', `gitvault-live@${target.name}`]);
+    runStep(deps, log, sc[0], [...sc.slice(1), 'disable', '--now', `gitvault-live@${target.name}`], {
+      tolerate: true,
+    });
   }
 
   const remainingService = listInstances(deps).filter(
@@ -151,7 +209,7 @@ function removeInstance(deps: ManagerDeps, target: Instance, purge: boolean): st
 
   if (deps.platform !== 'darwin') {
     const sc = target.mode === 'system' ? ['systemctl'] : ['systemctl', '--user'];
-    deps.runner.run(sc[0], [...sc.slice(1), 'daemon-reload']);
+    ok = runStep(deps, log, sc[0], [...sc.slice(1), 'daemon-reload']) && ok;
   }
 
   // [CRITICAL] daemon.js 는 공유 파일 — 남은 인스턴스가 있으면 지우면 안 된다.
@@ -174,5 +232,5 @@ function removeInstance(deps: ManagerDeps, target: Instance, purge: boolean): st
       log.push(`CLI 삭제: ${cli}`);
     }
   }
-  return log;
+  return { ok, log };
 }
