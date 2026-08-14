@@ -117,9 +117,13 @@ function testDarwin(): void {
 
     // unload 는 아직 로드 안 된 정상 상황에서도 실패한다 — 이건 실패로 치지 않는다.
     const { deps: unloadFail } = makeDeps('darwin', home, daemonSrc, { fail: 'launchctl unload' });
+    const unloadFailResult = install({ deps: unloadFail, vaultPath: vaultA, mode: 'user' });
+    assert(unloadFailResult.ok === true, 'I2: unload 실패는 최선노력이라 ok 를 떨어뜨리지 않는다');
+    // R1: 그렇다고 조용히 삼키면 안 된다 — 진짜로 실패했을 때 로그에조차 안 남으면 daemon 이 안 멈춘 걸
+    // 아무도 못 알아챈다. tolerate 든 아니든 실패는 항상 로그에 남아야 한다.
     assert(
-      install({ deps: unloadFail, vaultPath: vaultA, mode: 'user' }).ok === true,
-      'I2: unload 실패는 최선노력이라 ok 를 떨어뜨리지 않는다',
+      unloadFailResult.log.some((l) => l.includes('무시함') && l.includes('launchctl unload')),
+      'R1: tolerate 된 실패도 로그에 남는다(ok 는 유지)',
     );
 
     // 미설치 vault 의 config/uninstall 은 성공이 아니다 — CLI 가 1 로 끝내야 한다.
@@ -207,13 +211,23 @@ function testLinux(): void {
 
     // disable --now 실패(이미 멈춤)는 제거 실패가 아니다.
     const { deps: disableFail } = makeDeps('linux', home, daemonSrc, { fail: 'disable' });
+    const disableFailResult = uninstall({ deps: disableFail, vaultPath: vaultA });
+    assert(disableFailResult.ok === true, 'I2: disable 실패는 최선노력이라 제거를 실패로 만들지 않는다');
+    // R1: disable 은 daemon 을 멈추는 명령이다 — 진짜로 실패했다면(권한 문제 등) 로그에 남아야
+    // 사용자가 "제거됨" 을 보고도 옛 daemon 이 계속 도는 걸 알아챌 수 있다.
     assert(
-      uninstall({ deps: disableFail, vaultPath: vaultA }).ok === true,
-      'I2: disable 실패는 최선노력이라 제거를 실패로 만들지 않는다',
+      disableFailResult.log.some((l) => l.includes('무시함') && l.includes('disable')),
+      'R1: tolerate 된 disable 실패도 로그에 남는다(ok 는 유지)',
     );
     install({ deps, vaultPath: vaultA, mode: 'user' }); // 뒤 시나리오를 위해 원복
 
     // [CRITICAL] 하나만 제거 — 공유 유닛 템플릿·daemon.js 는 beta 가 쓰는 중이므로 남아야 한다
+    // R2: reload 호출을 uninstall 호출 자체에 귀속시키려면 그 직전 시점을 기준선으로 잡아야 한다 —
+    // 절대 카운트(예: >=3)는 뒤에 이어지는 configure()/install() 호출들이 계속 쌓아 올려 임계값을
+    // 항상 통과시켜버린다(재검토자가 manager.ts 의 uninstall daemon-reload 호출을 실제로 지워도 통과함을
+    // 확인함). I3 에서 쓴 것과 같은 calls.slice(baseline) 기법으로 이 uninstall 호출 자체가
+    // daemon-reload 를 냈는지를 검증한다.
+    const beforeUninstall1 = calls.length;
     const log1 = uninstall({ deps, vaultPath: vaultA }).log;
     assert(!existsSync(envA), 'alpha env 파일 삭제');
     assert(existsSync(unitPath), 'beta 가 쓰는 중이므로 유닛 템플릿 유지');
@@ -226,10 +240,10 @@ function testLinux(): void {
     );
 
     // Finding 3: 제거 후에도 daemon-reload 를 호출해야 한다(파일이 유지되더라도)
-    const reloadCallsAfterFirstRemove = calls.filter(
-      (c) => c[0] === 'systemctl' && c.includes('daemon-reload'),
-    ).length;
-    assert(reloadCallsAfterFirstRemove >= 3, '제거 후에도 daemon-reload 호출');
+    assert(
+      calls.slice(beforeUninstall1).some((c) => c[0] === 'systemctl' && c.includes('daemon-reload')),
+      '제거 후에도 daemon-reload 호출',
+    );
 
     // 마지막 인스턴스 제거 — 이제 유닛 템플릿·daemon.js·디렉터리까지 정리
     const log2 = uninstall({ deps, vaultPath: vaultB }).log;

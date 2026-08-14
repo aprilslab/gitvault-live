@@ -391,6 +391,13 @@ export default class GitSyncPlugin extends Plugin {
       } else {
         const { runCli } = await import('./sync/DaemonInstall');
         const res = await runCli(['uninstall', base], { pluginDir: dirname(this.daemonSrcPath(base)) });
+        // 설치된 게 없으면 CLI 는 종료코드 1 로 끝난다(계약상 맞다 — "제거한 것 없음"은 성공이 아니다.
+        // docs/CLI.md 참조). 하지만 사용자가 daemon 을 끄려던 목적은 이미 달성된 상태이므로, 이 경우만은
+        // 실패로 포장하지 않고 CLI 문구를 그대로 보여준다.
+        if (!res.ok && res.output.includes('설치된 daemon 이 없습니다')) {
+          new Notice(res.output);
+          return;
+        }
         if (!res.ok) throw new Error(res.output);
       }
       new Notice('로컬 daemon 을 중지·제거했습니다.');

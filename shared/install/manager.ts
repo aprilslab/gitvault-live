@@ -41,8 +41,14 @@ export interface ManagerResult {
 
 /**
  * 서비스 명령 실행. 실패하면 명령줄과 출력을 로그에 남기고 false 를 돌려준다.
- * `tolerate` 는 "없는 것을 멈추는" 최선노력 명령용(예: 아직 로드 안 된 plist 의 unload) — 실패해도
- * 설치 자체는 성공이므로 ok 를 떨어뜨리지 않는다.
+ * `tolerate` 는 "없는 것을 멈추는" 최선노력 명령용(예: 아직 로드 안 된 plist 의 unload, 아직 등록
+ * 안 된 유닛의 disable) — 실패해도 설치 자체는 성공이므로 ok 를 떨어뜨리지 않는다.
+ *
+ * [CRITICAL] 그렇다고 실패를 조용히 버리면 안 된다 — 이 두 명령은 정확히 "daemon 을 멈추는" 역할이라,
+ * 정말로 실패한 경우(권한 문제, 반대 모드 정리 중 잘못된 스코프 등)엔 옛 daemon 이 계속 돌아 vault 를
+ * 이중 커밋하는데도 uninstall 은 성공(exit 0)으로 보인다 — 이 repo 가 제일 경계하는 "로그에만 찍히고
+ * 아무도 안 보는" 실패 패턴 그 자체다. 그래서 tolerate 실패도 반드시 로그엔 남기되, 치명적 실패와
+ * 구분되게 다른 문구를 쓴다(정상 경로의 "이미 중지됨"과 진짜 실패를 사용자가 눈으로 가를 수 있게).
  */
 function runStep(
   deps: ManagerDeps,
@@ -52,8 +58,12 @@ function runStep(
   opts?: { tolerate?: boolean },
 ): boolean {
   const r = deps.runner.run(cmd, args);
-  if (r.ok || opts?.tolerate) return true;
+  if (r.ok) return true;
   const out = r.out.trim();
+  if (opts?.tolerate) {
+    log.push(`명령 무시함(이미 중지됨일 수 있음): ${[cmd, ...args].join(' ')}${out ? `\n${out}` : ''}`);
+    return true;
+  }
   log.push(`명령 실패: ${[cmd, ...args].join(' ')}${out ? `\n${out}` : ''}`);
   return false;
 }
