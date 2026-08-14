@@ -10,7 +10,7 @@ Obsidian vault(=git repo 1:1)를 순수 git 으로 동기화. 대상=git 비개�
 
 - `plugin/` — Obsidian 데스크톱 플러그인. git 로직 `plugin/src/git/GitManager.ts`, UI `plugin/src/ui/`, `plugin/src/main.ts`.
 - `daemon/` — 헤드리스 git 클라이언트(에이전트/서버용). 핵심 `daemon/src/committer.ts`.
-- `shared/` — 양쪽이 함께 쓰는 순수 모듈(`ai/` AI 커밋 문구, `gitEnv.ts` git child 환경). 워크스페이스는 아니고 esbuild 가 번들한다.
+- `shared/` — 양쪽이 함께 쓰는 순수 모듈(`ai/` AI 커밋 문구, `gitEnv.ts` git child 환경, `install/` daemon 설치·경로·설정 도출). 워크스페이스는 아니고 esbuild 가 번들한다.
 - `templates/` — vault 에 심는 seed(`vault.gitattributes` union, `vault.gitignore`).
 - `install.sh` (Linux/macOS), `install.ps1` (Windows), `README.md`, `docs/`.
 
@@ -32,7 +32,7 @@ Obsidian vault(=git repo 1:1)를 순수 git 으로 동기화. 대상=git 비개�
 
 ## 빌드·테스트·타입체크
 
-- `npm run build` — 워크스페이스 전체. `npm run build -w plugin` 은 `plugin/main.js` + 번들 `plugin/daemon.js`(= `../daemon/src/index.ts` 에서 빌드) 생성. `-w daemon` 은 `daemon/dist/index.js`.
+- `npm run build` — 워크스페이스 전체. `npm run build -w plugin` 은 `plugin/main.js` + 번들 `plugin/daemon.js`(= `../daemon/src/index.ts`)와 `plugin/cli.js`(= `../daemon/src/cli-bin.ts`) 생성. `-w daemon` 은 `daemon/dist/index.js` + `daemon/dist/cli.js`.
 - 테스트: `npm test -w plugin` (esbuild 번들→node), `npm run smoke -w daemon` (임시 bare repo + 실제 git 시퀀스). 타입: `npm run typecheck -w plugin|daemon`.
 - 새 순수함수는 `plugin/test/<name>.test.ts` 추가 + `package.json` `test:<name>` 등록 + `test` 체인에 연결. git 시퀀스 회귀는 `daemon/test/smoke.ts` 에 시나리오 추가.
 
@@ -48,6 +48,7 @@ Obsidian vault(=git repo 1:1)를 순수 git 으로 동기화. 대상=git 비개�
 - **자동 파괴적 복구 금지.** 실패 시 자동 `reset --hard`/stash 복구를 돌리면, 복구의 워킹트리 쓰기가 vault 이벤트→재커밋→재경합 **피드백 루프**를 만든다(회귀 있었음). 복구는 수동(`recoverSession`/'기기 ID 재설정')만. 네트워크/오프라인 에러는 복구 대상 아님(`isNetworkError`) — '오프라인' 표시 후 다음 사이클 재시도.
 - **AI 커밋 문구는 `shared/ai/` 공유 구현** ([`docs/AI-COMMIT-MESSAGE.md`](./docs/AI-COMMIT-MESSAGE.md)) — 이 기능만은 복제하지 않고 plugin·daemon 이 같은 모듈을 쓴다(400줄 drift 방지). 기본 꺼짐(켜면 diff 가 AI 로 전송). AI CLI 는 부팅 오버헤드가 커 6~20초 걸린다 → **plugin 은 저장 시점에 부르지 않고** idle 30초에 예열해 캐시(키=diff 해시, tree sha 아님), **daemon 은 기다리는 사용자가 없어 커밋 직전 인라인 호출**. 실패·미스는 전부 조용한 폴백 — 커밋·저장을 절대 막지 않는다.
 - **종료 시 HEAD→main 정리** (`plugin/src/git/shutdown.ts`, [`docs/SHUTDOWN-CLEANUP.md`](./docs/SHUTDOWN-CLEANUP.md)). 세션 중 HEAD=wip 는 외부 도구 커밋의 main 직행을 막는 방어지만, 앱을 끈 뒤엔 터미널·Claude Code 작업을 방해한다 → 나갈 때 main 복귀 + 자기 wip 삭제. **전부 동기(`spawnSync`)** — `onunload` 가 동기 훅이라 비동기면 반쪽 상태가 남는다. heartbeat 삭제는 **정리 후 마지막**(먼저 지우면 데몬이 즉시 인계해 경합). merge/rebase/충돌 중이면 손대지 않는다.
+- **daemon 설치는 `gitvault-live` CLI 가 단일 진실** (`shared/install/`, `daemon/src/cli.ts`, [`docs/CLI.md`](./docs/CLI.md)) — 플러그인·`install.sh` 모두 이 CLI 를 부른다(과거엔 셋이 중복 구현돼 같은 plist 를 두고 daemon.js 위치가 갈렸다). **`daemon.js` 는 인스턴스 공유 파일** — 제거 시 남은 인스턴스를 세고 마지막일 때만 지운다. `data.json` 은 읽기 전용(쓰면 Obsidian 이 덮어씀), 토큰은 daemon 에 절대 심지 않는다. **예외: `uninstall.sh` 는 아직 CLI 로 옮겨지지 않았다** — 예전 방식 그대로 plist·env 파일을 직접 계산해 지운다(위험하진 않으나 CLI 의 정리 규칙과 다르다).
 
 ## 배포(수동 갱신)
 

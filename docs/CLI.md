@@ -1,6 +1,8 @@
-# `gitvault-live` CLI (설계)
+# `gitvault-live` CLI
 
-> 상태: **설계 확정, 미구현** (2026-08-13)
+> 상태: **구현됨** (2026-08-13)
+> 구현: `shared/install/`, `daemon/src/cli.ts`, `plugin/src/sync/DaemonInstall.ts`(CLI 호출), `install.sh`
+> 테스트: `plugin/test/install*.test.ts`, `plugin/test/cliArgs.test.ts`
 > daemon 설치·설정을 CLI 한 곳으로 모으고, 플러그인과 `install.sh` 는 그 CLI 를 부르는 껍데기가 된다.
 
 ## 왜
@@ -25,14 +27,19 @@ daemon 설치 로직이 **세 곳에 중복**돼 있고, 그중 둘은 **같은 
 
 ```
 gitvault-live install <vault> [--system]   설치 + 설정 도출 + 기동
+  [--remote <url>] [--device <id>] [--debounce <ms>]
+                                            data.json 없는 서버 설치용 — 인자가 data.json 보다 우선
 gitvault-live config  <vault>              설정만 갱신하고 재시작(재설치 없음)
 gitvault-live status  [<vault>]            인자 없으면 설치된 인스턴스 전부
 gitvault-live uninstall <vault> [--purge]   서비스·잔여물 정리(--purge 는 심어진 CLI 까지)
 gitvault-live logs <vault> [-f]
 ```
 
-- `<vault>` 생략 시 cwd. 인스턴스 이름은 기존 규칙 유지 — vault 디렉터리 이름의 slug.
+- `<vault>` 생략 시 cwd(단, `status` 는 생략 시 전체 목록이라 cwd 로 좁히지 않는다). 인스턴스 이름은
+  기존 규칙 유지 — vault 디렉터리 이름의 slug.
 - `--system` 은 서버용(sudo, 전 사용자). 기본은 사용자 설치(sudo 없음).
+- `--remote`/`--device`/`--debounce` 는 **`install` 전용** — `config` 는 받지 않는다(항상 data.json 을
+  다시 읽는다). data.json 이 없는 vault(플러그인 미설치 서버)에서 env 를 인자로만 채울 때 쓴다.
 - 종료코드: 성공 0, 사용법 오류 2, 실행 실패 1. 출력은 사람이 읽는 텍스트 — 플러그인이 그대로 보여준다.
 
 `status` 출력 예:
@@ -88,12 +95,15 @@ data.json 이 없으면(플러그인 미설치 vault) 인자로 받은 값만 �
 | 파일 | 역할 |
 |------|------|
 | `shared/install/` | 경로 규칙, plist·systemd 유닛 생성, 인스턴스 조회, env 도출 — 순수 로직 |
-| `daemon/src/cli.ts` | CLI 진입점(인자 파싱 → shared 호출 → 출력) |
-| `plugin/cli.js` | 위를 esbuild 로 번들(`daemon.js` 와 같은 방식) |
+| `daemon/src/cli.ts` | 순수 모듈 — `parseArgs`/`run`(인자 파싱 → shared 호출 → 출력). 테스트가 이 파일을 직접 import 한다 |
+| `daemon/src/cli-bin.ts` | 실행 진입점. `run` 을 호출하고 `process.exit` 만 한다 — 이 가드를 `cli.ts` 에 두면 esbuild 가 테스트 번들과 합칠 때 이 파일이 "메인 모듈"이 되어 테스트 도중 프로세스가 종료돼버린다 |
+| `plugin/cli.js` | `cli-bin.ts` 를 esbuild 로 번들(`daemon.js` 와 같은 방식) |
 | `plugin/src/sync/DaemonInstall.ts` | 얇아진다 — `cli.js` 실행 + 결과 전달만 |
 | `install.sh` | plist·유닛 생성 코드를 걷어내고 `gitvault-live install --system` 호출 |
 
-`install.sh` 는 `~/.local/bin/gitvault-live`(또는 `--system` 시 `/usr/local/bin`)에 CLI 를 심는다.
+`install.sh` 는 모드와 무관하게 항상 `~/.local/bin/gitvault-live` 에 CLI 를 심는다(`--system` 도
+같은 자리 — CLI 래퍼는 사용자 PATH 도구고, `/opt`·`/etc`·`/Library/LaunchDaemons` 는 daemon.js·서비스
+정의가 놓이는 자리다. sudo 로 시스템 경로에 쓰는 건 CLI *프로세스*이지 CLI *바이너리 위치*가 아니다).
 플러그인은 번들본을 쓰므로 **CLI 를 미리 설치하지 않아도 동작한다**.
 
 부수 효과로 `DaemonInstall.ts`(315줄에 설치·제거·감지·plist·systemd·Windows 안내가 뭉쳐 있다)가 쪼개진다.
@@ -145,3 +155,11 @@ data.json 이 없으면(플러그인 미설치 vault) 인자로 받은 값만 �
 - 토큰을 daemon 에 전달 — 평문 유출 경로를 만든다
 - Windows 서비스 설치 — 현행대로 `install.ps1`·안내 유지(별도 복잡도, 검증 수단도 없다)
 - `agent-context` 같은 머신리더블 스키마 — 필요해지면 그때
+
+## 알려진 갭
+
+- **`uninstall.sh` 는 이 CLI 로 옮겨지지 않았다.** 여전히 예전 방식대로 손으로 plist·systemd 유닛·
+  env 파일 경로를 직접 계산해 지운다 — 위 "제거·재설치 시 정리" 표의 정리 규칙(고아 `daemon.js` 청소,
+  `--purge`, 통일된 경로 재사용)을 공유하지 않는다. 위험하지는 않다(인스턴스별 plist·env 파일만 지우고,
+  공유 `/opt/gitvault-live/daemon.js` 삭제는 명령을 **출력만** 할 뿐 직접 지우지 않는다) — 다만 CLI 의
+  `uninstall` 명령과 동작이 다르므로 후속 작업으로 CLI 위임으로 옮겨야 한다.

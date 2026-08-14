@@ -87,6 +87,23 @@ curl -fsSL .../install.sh | bash -s -- daemon --vault ~/wiki           # → git
 curl -fsSL .../install.sh | bash -s -- daemon --vault ~/notes --name notes  # → gitvault-live@notes
 ```
 
+### `gitvault-live` CLI
+
+`install.sh` 는 daemon 설치·설정 로직을 직접 갖고 있지 않다 — 전부 `gitvault-live` CLI 에 위임하고,
+자기 자신도 `~/.local/bin/gitvault-live` 에 CLI 를 심는다(모드 무관, `--system` 도 같은 자리). 플러그인
+역시 번들된 동일 CLI(`plugin/cli.js`)를 실행해 설정 화면의 설치/동기화/제거 버튼을 구현한다. 설치 후엔
+이 CLI 를 직접 불러도 된다:
+
+| 명령 | 동작 |
+|------|------|
+| `gitvault-live install [<vault>] [--system]` | 설치 + 설정 도출 + 기동. `--remote`/`--device`/`--debounce` 로 인자 직접 지정 가능(서버용, `config` 는 안 받음) |
+| `gitvault-live config [<vault>]` | 설정만 갱신하고 재시작(재설치 없음) |
+| `gitvault-live status [<vault>]` | 설치 상태 확인 — vault 생략 시 이 기기의 인스턴스 전부 |
+| `gitvault-live uninstall [<vault>] [--purge]` | 제거 + 잔여물 정리(`--purge` 는 심어진 CLI 자체까지) |
+| `gitvault-live logs [<vault>] [-f]` | 로그 보기 |
+
+`<vault>` 생략 시 cwd(단 `status` 는 생략 시 전체 목록). 상세 설계·경로 규칙·정리 규칙은 [`docs/CLI.md`](./docs/CLI.md).
+
 ### 제거 (uninstall)
 
 `uninstall.sh` 한 줄. **vault 노트·`.git` 은 건드리지 않고**, `.obsidian/plugins/gitvault-live/` 폴더와 해당 vault 용 백그라운드 데몬(launchd/systemd)만 지운다(data.json 포함).
