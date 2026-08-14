@@ -88,7 +88,10 @@ if [ "$MODE" = "plugin" ]; then
 fi
 
 # ── daemon 설치 ────────────────────────────────────────────────────────
-[ -f daemon/dist/index.js ] || die "daemon 빌드 산출물 없음"
+# 유닛(plist/systemd) 생성·daemon.js 배치는 더 이상 여기서 하지 않는다 — gitvault-live CLI 가
+# 플러그인과 같은 코드로 처리한다(shared/install/*). install.sh 는 CLI 를 PATH 에 심고 위임만 한다.
+[ -f daemon/dist/index.js ] || die "daemon 빌드 산출물 없음 (daemon/dist/index.js)"
+[ -f daemon/dist/cli.js ]   || die "CLI 빌드 산출물 없음 (daemon/dist/cli.js)"
 # 인스턴스 이름 = --name, 기본은 vault 폴더명 slug. 한 머신에 vault 여러 개면 이걸로 분리된다.
 NAME="${NAME:-$(slug "$(basename "$VAULT")")}"
 [ -n "$NAME" ] || die "--name 유추 실패 — --name <이름> 명시"
@@ -109,75 +112,45 @@ if [ -z "$REMOTE_EFF" ]; then
 fi
 info "인스턴스: $NAME (device=$DEVICE, vault=$VAULT)"
 
-# ── 재설치: 기존 인스턴스가 실행 중이면 먼저 정지(옛 daemon.js 를 물고 있는 프로세스 제거 → 깨끗한 재등록).
-#    systemd 는 enable --now 가 실행 중 서비스를 재시작하지 않아, 정지 안 하면 옛 코드가 계속 돈다.
+# CLI(gitvault-live install)는 REMOTE·DEVICE_ID 를 vault 의 플러그인 설정(data.json)에서 구한다.
+# daemon 전용 서버 vault 는 Obsidian 플러그인이 없어 data.json 도 없으므로, --remote/--device 로
+# 받은 값을 vault(.git) 자체에 미리 심어둔다 — daemon 은 이미 이 두 폴백을 표준으로 지원한다:
+#   · REMOTE env 없어도 origin 이 있으면 그대로 재사용 (committer.ts ensureRepo)
+#   · DEVICE_ID env 없으면 .git/ogs-device-id 영속값을 읽는다 (committer.ts resolveDeviceId)
+# 토큰이 섞인 REMOTE_EFF 를 env 파일에 남기지 않는 효과도 있다(git remote 자체에만 저장).
+[ -d "$VAULT/.git" ] || git -C "$VAULT" init -q
+printf '%s\n' "$DEVICE" > "$VAULT/.git/ogs-device-id"
+if [ -n "$REMOTE" ]; then
+  if git -C "$VAULT" remote get-url origin >/dev/null 2>&1; then
+    git -C "$VAULT" remote set-url origin "$REMOTE_EFF"
+  else
+    git -C "$VAULT" remote add origin "$REMOTE_EFF"
+  fi
+fi
+
+# 재설치: systemd 는 enable --now 가 이미 실행 중인 서비스를 재시작하지 않아, 먼저 멈추지 않으면
+# 옛 daemon.js 코드가 계속 돈다(CLI install 은 파일만 새로 써서 등록할 뿐, 재시작은 안 함).
+# macOS 는 CLI 의 install() 이 launchctl unload→load 를 항상 수행해 별도 정지가 필요 없다.
 if [ "$OS" = "Linux" ] && have systemctl; then
   sudo systemctl disable --now "gitvault-live@$NAME" 2>/dev/null || true
-elif [ "$OS" = "Darwin" ]; then
-  launchctl unload "$HOME/Library/LaunchAgents/com.gitvault-live.$NAME.plist" 2>/dev/null || true
 fi
 
-sudo mkdir -p /opt/gitvault-live /etc/gitvault-live
-sudo cp daemon/dist/index.js /opt/gitvault-live/daemon.js
-ENVF="/etc/gitvault-live/$NAME.env"    # vault별 env
-sudo tee "$ENVF" >/dev/null <<ENV
-VAULT_PATH=$VAULT
-REMOTE=$REMOTE_EFF
-DEVICE_ID=$DEVICE
-DEBOUNCE_MS=3000
-ENV
-sudo chmod 600 "$ENVF"
+# CLI 를 PATH 에 심고, 설치·설정은 CLI 에 위임한다(플러그인과 같은 코드 경로 — parity 유지).
+CLI_DIR="$HOME/.local/bin"
+mkdir -p "$CLI_DIR"
+cp daemon/dist/cli.js "$CLI_DIR/gitvault-live.js"
+# node 절대경로를 박아넣는다 — sudo 의 secure_path 는 보통 homebrew/nvm 경로를 빼버려서 bare
+# `node` 를 못 찾는다(Electron 최소 PATH 문제와 같은 부류 — GitManager 의 enrichedGitPath 참고).
+NODE_BIN="$(command -v node)"
+cat > "$CLI_DIR/gitvault-live" <<EOF
+#!/usr/bin/env bash
+exec "$NODE_BIN" "\$(dirname "\$0")/gitvault-live.js" "\$@"
+EOF
+chmod +x "$CLI_DIR/gitvault-live"
 
-if [ "$OS" = "Linux" ]; then
-  have systemctl || die "systemd 없음 — 수동 실행: VAULT_PATH=$VAULT REMOTE=... node /opt/gitvault-live/daemon.js"
-  # 템플릿 유닛(%i=인스턴스명) — 한 번 설치하면 vault 마다 gitvault-live@<name> 로 여러 개 기동 가능
-  sudo tee /etc/systemd/system/gitvault-live@.service >/dev/null <<UNIT
-[Unit]
-Description=gitvault-live daemon (%i vault)
-After=network-online.target
-Wants=network-online.target
-[Service]
-Type=simple
-Environment=HOME=$HOME
-EnvironmentFile=/etc/gitvault-live/%i.env
-ExecStart=$(command -v node) /opt/gitvault-live/daemon.js
-Restart=always
-RestartSec=5
-User=$(id -un)
-NoNewPrivileges=true
-[Install]
-WantedBy=multi-user.target
-UNIT
-  sudo systemctl daemon-reload
-  sudo systemctl enable --now "gitvault-live@$NAME"
-  echo "✓ daemon 상주 시작 (systemd): gitvault-live@$NAME"
-  echo "  로그: journalctl -u gitvault-live@$NAME -f   중지: sudo systemctl disable --now gitvault-live@$NAME"
-elif [ "$OS" = "Darwin" ]; then
-  LABEL="com.gitvault-live.$NAME"          # vault별 label
-  PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-  mkdir -p "$HOME/Library/LaunchAgents"
-  cat > "$PLIST" <<PL
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>$LABEL</string>
-  <key>ProgramArguments</key><array>
-    <string>$(command -v node)</string><string>/opt/gitvault-live/daemon.js</string>
-  </array>
-  <key>EnvironmentVariables</key><dict>
-    <key>VAULT_PATH</key><string>$VAULT</string>
-    <key>REMOTE</key><string>$REMOTE_EFF</string>
-    <key>DEVICE_ID</key><string>$DEVICE</string>
-  </dict>
-  <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>/tmp/ogs-daemon-$NAME.log</string>
-  <key>StandardErrorPath</key><string>/tmp/ogs-daemon-$NAME.log</string>
-</dict></plist>
-PL
-  launchctl unload "$PLIST" 2>/dev/null || true
-  launchctl load "$PLIST"
-  echo "✓ daemon 상주 시작 (launchd): $LABEL"
-  echo "  로그: tail -f /tmp/ogs-daemon-$NAME.log   중지: launchctl unload $PLIST"
-else
-  die "미지원 OS: $OS (Windows 는 install.ps1)"
-fi
+# --system: install.sh 는 sudo 로 /opt·/etc(또는 macOS /Library/LaunchDaemons)에 설치하는
+# 서버 경로이므로 항상 system 모드로 위임한다. 그 경로들에 쓰려면 CLI 프로세스 자체가 root 여야
+# 하므로 sudo 로 감싼다. `sudo env VAR=val cmd` 는 sudoers env_keep 설정과 무관하게 항상 전달된다.
+sudo env GITVAULT_DAEMON_SRC="$PWD/daemon/dist/index.js" \
+  "$CLI_DIR/gitvault-live" install "$VAULT" --system
+echo "✓ daemon 설치 완료 (system 모드) — 상태: gitvault-live status   로그: gitvault-live logs \"$VAULT\" -f"
