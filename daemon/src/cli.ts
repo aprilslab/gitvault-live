@@ -14,6 +14,8 @@ const USAGE = `gitvault-live — Obsidian vault 를 git 으로 동기화하는 d
 
 사용법:
   gitvault-live install [<vault>] [--system]   설치 + 설정 + 기동
+    [--remote <url>] [--device <id>] [--debounce <ms>]
+                                                data.json 없는 서버 설치용 — 인자가 data.json 보다 우선
   gitvault-live config  [<vault>]              설정만 갱신하고 재시작
   gitvault-live status  [<vault>]              설치 상태 (vault 생략 시 전체)
   gitvault-live uninstall [<vault>] [--purge]  제거 + 잔여물 정리
@@ -27,21 +29,54 @@ export interface ParsedArgs {
   mode: InstallMode;
   purge: boolean;
   follow: boolean;
+  deviceId?: string;
+  remote?: string;
+  debounceMs?: number;
   error?: string;
 }
 
 const COMMANDS = ['install', 'config', 'status', 'uninstall', 'logs'];
 
 export function parseArgs(argv: string[], cwd: string): ParsedArgs {
-  const flags = argv.filter((a) => a.startsWith('-'));
-  const positional = argv.filter((a) => !a.startsWith('-'));
+  const positional: string[] = [];
+  let mode: InstallMode = 'user';
+  let purge = false;
+  let follow = false;
+  let deviceId: string | undefined;
+  let remote: string | undefined;
+  let debounceMs: number | undefined;
+
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--system') {
+      mode = 'system';
+    } else if (a === '--purge') {
+      purge = true;
+    } else if (a === '-f' || a === '--follow') {
+      follow = true;
+    } else if (a === '--remote') {
+      remote = argv[++i];
+    } else if (a === '--device') {
+      deviceId = argv[++i];
+    } else if (a === '--debounce') {
+      const v = argv[++i];
+      if (v !== undefined && /^\d+$/.test(v)) debounceMs = Number(v);
+      // 숫자가 아니면 조용히 무시(크래시 금지) — debounceMs 는 undefined 로 남는다.
+    } else if (!a.startsWith('-')) {
+      positional.push(a);
+    }
+  }
+
   const command = positional[0] ?? '';
   const base: ParsedArgs = {
     command,
     vaultPath: '',
-    mode: flags.includes('--system') ? 'system' : 'user',
-    purge: flags.includes('--purge'),
-    follow: flags.includes('-f') || flags.includes('--follow'),
+    mode,
+    purge,
+    follow,
+    deviceId,
+    remote,
+    debounceMs,
   };
   if (!command) return { ...base, error: USAGE };
   if (!COMMANDS.includes(command)) return { ...base, error: `알 수 없는 명령: ${command}\n\n${USAGE}` };
@@ -118,7 +153,14 @@ export function run(
 
     const log =
       args.command === 'install'
-        ? install({ deps, vaultPath: args.vaultPath, mode: args.mode })
+        ? install({
+            deps,
+            vaultPath: args.vaultPath,
+            mode: args.mode,
+            deviceId: args.deviceId,
+            remote: args.remote,
+            debounceMs: args.debounceMs,
+          })
         : args.command === 'config'
           ? configure({ deps, vaultPath: args.vaultPath })
           : uninstall({ deps, vaultPath: args.vaultPath, purge: args.purge });

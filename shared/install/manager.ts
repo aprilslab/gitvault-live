@@ -29,6 +29,7 @@ export function install(o: {
   mode: InstallMode;
   deviceId?: string;
   remote?: string;
+  debounceMs?: number;
 }): string[] {
   const { deps, vaultPath, mode } = o;
   const name = instanceName(vaultPath);
@@ -51,6 +52,7 @@ export function install(o: {
     settings: readVaultSettings(vaultPath),
     deviceId: o.deviceId,
     remote: o.remote,
+    debounceMs: o.debounceMs,
   });
 
   if (deps.platform === 'darwin') {
