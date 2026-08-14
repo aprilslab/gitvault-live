@@ -26,13 +26,13 @@ daemon 설치 로직이 **세 곳에 중복**돼 있고, 그중 둘은 **같은 
 ## 명령
 
 ```
-gitvault-live install <vault> [--system]   설치 + 설정 도출 + 기동
+gitvault-live install [<vault>] [--system]   설치 + 설정 도출 + 기동
   [--remote <url>] [--device <id>] [--debounce <ms>]
-                                            data.json 없는 서버 설치용 — 인자가 data.json 보다 우선
-gitvault-live config  <vault>              설정만 갱신하고 재시작(재설치 없음)
-gitvault-live status  [<vault>]            인자 없으면 설치된 인스턴스 전부
-gitvault-live uninstall <vault> [--purge]   서비스·잔여물 정리(--purge 는 심어진 CLI 까지)
-gitvault-live logs <vault> [-f]
+                                              data.json 없는 서버 설치용 — 인자가 data.json 보다 우선
+gitvault-live config  [<vault>]              설정만 갱신하고 재시작(재설치 없음)
+gitvault-live status  [<vault>]              인자 없으면 설치된 인스턴스 전부
+gitvault-live uninstall [<vault>] [--purge]  서비스·잔여물 정리(--purge 는 심어진 CLI 까지)
+gitvault-live logs [<vault>] [-f]
 ```
 
 - `<vault>` 생략 시 cwd(단, `status` 는 생략 시 전체 목록이라 cwd 로 좁히지 않는다). 인스턴스 이름은

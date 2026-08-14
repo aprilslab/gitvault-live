@@ -52,6 +52,10 @@ Obsidian vault(=git repo 1:1)를 순수 git 으로 동기화. 대상=git 비개�
 
 ## 배포(수동 갱신)
 
+`gitvault-live config` 는 **설정 재적용**이지 코드 재배포가 아니다 — install.sh 가 심는 CLI 래퍼는
+`GITVAULT_DAEMON_SRC` 를 고정해 두지 않으므로 로컬 daemon.js 코드 자체를 새로 뜬 빌드로 바꾸는 건
+여전히 아래처럼 수동이다.
+
 - 데스크톱 플러그인: `plugin/{main.js,daemon.js}` 를 각 vault `.obsidian/plugins/gitvault-live/` 로 복사(data.json·manifest·styles 는 유지) → Obsidian 플러그인 리로드 필요(코드 반영).
 - 로컬 daemon(macOS launchd): `~/Library/Application Support/gitvault-live/daemon.js` 교체 후 `launchctl kickstart -k gui/$UID/com.gitvault-live.<name>`.
 - 서버 daemon(systemd): `daemon/dist/index.js` → `/opt/gitvault-live/daemon.js` 복사 후 `sudo systemctl restart gitvault-live@<name>`.
