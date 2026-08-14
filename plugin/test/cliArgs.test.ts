@@ -49,6 +49,27 @@ function main(): void {
   const m = parseArgs(['install', '--remote', 'https://example.com/r.git', '--device', 'srv-1'], '/cwd');
   assert(m.vaultPath === '/cwd' && m.remote === 'https://example.com/r.git' && m.deviceId === 'srv-1', 'vault 생략(위치인자 없음) 과 조합');
 
+  // Finding 1: 값이 빠진 옵션이 다음 토큰(다른 플래그·위치인자)을 삼키면 안 된다 — 사용법 오류로 처리.
+  const n = parseArgs(['install', '--remote', '--device', 'srv-1'], '/cwd');
+  assert(!!n.error, '--remote 뒤에 다른 플래그가 오면(값 없음) 사용법 오류');
+  assert(n.remote === undefined, '값 없는 --remote 는 다음 플래그를 값으로 삼키지 않음');
+  assert(n.vaultPath !== 'srv-1', 'vaultPath 가 삼켜진 --device 값(srv-1)으로 오염되지 않음');
+
+  const o = parseArgs(['install', '/v/sue', '--remote'], '/cwd');
+  assert(!!o.error, '--remote 가 마지막 인자로 값 없이 오면 사용법 오류');
+
+  const p = parseArgs(['install', '/v/sue', '--device'], '/cwd');
+  assert(!!p.error, '--device 가 값 없이 오면 사용법 오류');
+
+  const q = parseArgs(['install', '/v/sue', '--debounce'], '/cwd');
+  assert(!!q.error, '--debounce 가 값 없이 오면 사용법 오류');
+
+  // Finding 2 (parse 단계): --debounce 0 은 falsy 라고 버려지면 안 되고 0 으로 파싱돼야 한다.
+  // (env.ts 의 deriveEnv 가 DEBOUNCE_MS=0 을 실제로 내보내는지는 shared/install/env.ts 쪽 변경이
+  // 필요해 이번 두-파일 범위 밖 — parseArgs 레벨의 정확성만 여기서 검증한다.)
+  const r = parseArgs(['install', '/v/sue', '--debounce', '0'], '/cwd');
+  assert(r.debounceMs === 0, '--debounce 0 은 debounceMs === 0 으로 파싱됨(undefined 아님)');
+
   console.log('CLI ARGS OK');
 }
 

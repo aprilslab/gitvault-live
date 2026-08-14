@@ -45,8 +45,23 @@ export function parseArgs(argv: string[], cwd: string): ParsedArgs {
   let deviceId: string | undefined;
   let remote: string | undefined;
   let debounceMs: number | undefined;
+  let optionError: string | undefined;
 
-  for (let i = 0; i < argv.length; i++) {
+  // 값을 받는 플래그(--remote/--device/--debounce) 전용: 다음 토큰이 없거나 그 자체가 `-` 로
+  // 시작하는 다른 플래그면 값으로 삼키지 않고 사용법 오류로 처리한다. 그러지 않으면(예:
+  // `install --remote --device srv-1`) `--device` 가 `--remote` 의 값으로 먹히고 `srv-1` 이
+  // vault 경로 위치인자로 잘못 흘러들어간다 — 오타 하나로 엉뚱한 경로에 설치가 진행되는
+  // 위험한 실패 방식이라 조용히 넘기지 않는다.
+  const takeValue = (flag: string, i: number): string | undefined => {
+    const v = argv[i + 1];
+    if (v === undefined || v.startsWith('-')) {
+      optionError = `${flag} 뒤에 값이 필요합니다\n\n${USAGE}`;
+      return undefined;
+    }
+    return v;
+  };
+
+  for (let i = 0; i < argv.length && !optionError; i++) {
     const a = argv[i];
     if (a === '--system') {
       mode = 'system';
@@ -55,11 +70,14 @@ export function parseArgs(argv: string[], cwd: string): ParsedArgs {
     } else if (a === '-f' || a === '--follow') {
       follow = true;
     } else if (a === '--remote') {
-      remote = argv[++i];
+      remote = takeValue('--remote', i);
+      i++;
     } else if (a === '--device') {
-      deviceId = argv[++i];
+      deviceId = takeValue('--device', i);
+      i++;
     } else if (a === '--debounce') {
-      const v = argv[++i];
+      const v = takeValue('--debounce', i);
+      i++;
       if (v !== undefined && /^\d+$/.test(v)) debounceMs = Number(v);
       // 숫자가 아니면 조용히 무시(크래시 금지) — debounceMs 는 undefined 로 남는다.
     } else if (!a.startsWith('-')) {
@@ -78,6 +96,7 @@ export function parseArgs(argv: string[], cwd: string): ParsedArgs {
     remote,
     debounceMs,
   };
+  if (optionError) return { ...base, error: optionError };
   if (!command) return { ...base, error: USAGE };
   if (!COMMANDS.includes(command)) return { ...base, error: `알 수 없는 명령: ${command}\n\n${USAGE}` };
   // status 만 vault 없이도 의미가 있다(전체 목록).
