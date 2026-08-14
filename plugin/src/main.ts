@@ -1,6 +1,6 @@
 import { Plugin, MarkdownView, FileSystemAdapter, Notice, Platform, Menu, TFile, debounce } from 'obsidian';
 import { existsSync } from 'fs';
-import { join } from 'path';
+import { join, dirname } from 'path';
 import type { EditorView } from '@codemirror/view';
 import {
   OgsSettings,
@@ -329,25 +329,23 @@ export default class GitSyncPlugin extends Plugin {
       return false;
     }
     try {
-      const { installDaemon } = await import('./sync/DaemonInstall');
-      // 토큰은 넘기지 않는다 — 데스크톱은 기기 git 자격증명(osxkeychain 등) 재사용. vault 에 origin 있으면 remote 생략.
-      const vaultIsRepo = existsSync(join(base, '.git'));
-      const remote = vaultIsRepo ? undefined : this.settings.repoUrl.trim() || undefined;
-      await installDaemon({
-        vaultPath: base,
-        daemonSrc: this.daemonSrcPath(base),
-        deviceId: this.settings.deviceId,
-        remote,
-        ai: {
-          enabled: this.settings.aiCommitEnabled,
-          backendId: this.settings.aiBackend,
-          model: this.settings.aiModel,
-          customCommand: this.settings.aiCustomCommand,
-        },
-      });
+      if (process.platform === 'win32') {
+        // Windows 는 CLI 범위 밖 — 기존 UAC 기반 install.ps1 경로 그대로 유지.
+        const { installDaemonWindows } = await import('./sync/DaemonInstall');
+        // 토큰은 넘기지 않는다 — 데스크톱은 기기 git 자격증명(osxkeychain 등) 재사용. vault 에 origin 있으면 remote 생략.
+        const vaultIsRepo = existsSync(join(base, '.git'));
+        const remote = vaultIsRepo ? undefined : this.settings.repoUrl.trim() || undefined;
+        await installDaemonWindows(base, remote);
+        new Notice('✓ 로컬 daemon 설치됨 — Obsidian 종료 후에도 변경을 origin/main 에 반영합니다.', 6_000);
+      } else {
+        // macOS·Linux 는 번들 CLI(cli.js) 에 위임 — 설치 로직을 한 곳에만 둔다.
+        const { runCli } = await import('./sync/DaemonInstall');
+        const res = await runCli(['install', base], { pluginDir: dirname(this.daemonSrcPath(base)) });
+        if (!res.ok) throw new Error(res.output);
+        new Notice(`✓ daemon 설치됨\n${res.output}`, 8_000);
+      }
       this.settings.daemonEnabled = true;
       await this.saveSettings();
-      new Notice('✓ 로컬 daemon 설치됨 — Obsidian 종료 후에도 변경을 origin/main 에 반영합니다.', 6_000);
       return true;
     } catch (e) {
       this.settings.daemonEnabled = false;
@@ -364,8 +362,14 @@ export default class GitSyncPlugin extends Plugin {
     const base = this.getBasePath();
     if (!base) return;
     try {
-      const { uninstallDaemon } = await import('./sync/DaemonInstall');
-      await uninstallDaemon(base);
+      if (process.platform === 'win32') {
+        const { uninstallDaemonWindows } = await import('./sync/DaemonInstall');
+        await uninstallDaemonWindows(base);
+      } else {
+        const { runCli } = await import('./sync/DaemonInstall');
+        const res = await runCli(['uninstall', base], { pluginDir: dirname(this.daemonSrcPath(base)) });
+        if (!res.ok) throw new Error(res.output);
+      }
       new Notice('로컬 daemon 을 중지·제거했습니다.');
     } catch (e) {
       new Notice('daemon 제거 실패(수동 확인 필요): ' + (e instanceof Error ? e.message.split('\n')[0] : String(e)), 8_000);

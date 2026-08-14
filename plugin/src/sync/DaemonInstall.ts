@@ -1,16 +1,12 @@
 import { exec, execFile } from 'child_process';
 import { promisify } from 'util';
-import { mkdirSync, copyFileSync, writeFileSync, existsSync } from 'fs';
-import { homedir } from 'os';
-import { join, dirname } from 'path';
+import { existsSync } from 'fs';
+import { join } from 'path';
 
 const pExec = promisify(exec);
 const pExecFile = promisify(execFile);
 
 export type DaemonStatus = 'installed' | 'missing' | 'unsupported' | 'unknown';
-
-/** launchd/systemd 인스턴스·데몬 실행에 물려줄 최소 PATH (git·node 탐색용). */
-const BASE_PATH = '/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin';
 
 /**
  * 로컬 daemon 설치 여부 감지 (플랫폼별 heuristic).
@@ -62,180 +58,28 @@ export function instanceName(vaultPath: string): string {
   return slug(base) || 'vault';
 }
 
-export interface DesktopInstallOpts {
-  /** 감시 대상 vault 워킹트리 절대경로. */
-  vaultPath: string;
-  /** 플러그인에 번들된 daemon.js 절대경로 (사용자 위치로 복사됨). */
-  daemonSrc: string;
-  /** 커밋 주체 식별자. */
-  deviceId: string;
-  /** 대상 repo URL (토큰 없이). 비우면 daemon 이 vault 의 기존 origin 을 재사용. 토큰은 절대 넣지 않는다. */
-  remote?: string;
-  /**
-   * AI 커밋 문구 설정 — 플러그인 설정을 그대로 daemon env 로 넘겨, 한 곳에서 켜면 양쪽이 같이 동작한다.
-   * 꺼져 있으면 관련 env 를 심지 않는다(daemon 기본값이 '꺼짐').
-   */
-  ai?: { enabled: boolean; backendId: string; model: string; customCommand: string };
-}
-
-/** AI 설정 → daemon env. 꺼져 있거나 백엔드 미선택이면 빈 객체(=기존 `<deviceId>: <ISO>` 문구 유지). */
-function aiEnv(ai: DesktopInstallOpts['ai']): Record<string, string> {
-  if (!ai?.enabled || !ai.backendId.trim()) return {};
-  const env: Record<string, string> = { AI_COMMIT: '1', AI_BACKEND: ai.backendId.trim() };
-  if (ai.model.trim()) env.AI_MODEL = ai.model.trim();
-  if (ai.customCommand.trim()) env.AI_COMMAND = ai.customCommand.trim();
-  return env;
-}
-
 /**
- * 데스크톱(사용자 권한, sudo 없음) daemon 설치 — macOS launchd / Linux systemd --user.
- * daemon.js 를 사용자 소유 경로로 복사하고, 로그인 사용자 세션에서 상주 실행되는 서비스로 등록한다.
- * 자격증명은 심지 않는다 — REMOTE 는 토큰 없는 URL, 인증은 기기의 git credential helper(osxkeychain 등) 재사용.
+ * 번들된 cli.js 를 실행한다. 설치·설정·제거·상태 조회가 전부 이 경로를 지난다 —
+ * 설치 로직을 CLI 한 곳에만 두기 위해서다(터미널에서 쓰는 것과 같은 코드).
  */
-export async function installDaemonDesktop(opts: DesktopInstallOpts): Promise<void> {
-  if (process.platform === 'darwin') return installDarwin(opts);
-  if (process.platform === 'linux') return installLinux(opts);
-  throw new Error('데스크톱 자동 설치는 macOS·Linux 만 지원합니다.');
-}
-
-/**
- * 플랫폼 통합 설치 진입점.
- * - Windows: 기존 UAC 기반 install.ps1 경로(clone·build·schtasks).
- * - macOS·Linux: 번들 daemon.js 로 sudo 없는 사용자 권한 설치.
- */
-export async function installDaemon(opts: DesktopInstallOpts): Promise<void> {
-  if (process.platform === 'win32') return installDaemonWindows(opts.vaultPath, opts.remote);
-  return installDaemonDesktop(opts);
-}
-
-/** 플랫폼 통합 제거 진입점. */
-export async function uninstallDaemon(vaultPath: string): Promise<void> {
-  if (process.platform === 'win32') {
-    const name = instanceName(vaultPath);
-    await pExec(
-      `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Start-Process schtasks -Verb RunAs -ArgumentList '/Delete','/TN','gitvault-live-${name}','/F'"`,
-      { timeout: 15_000 },
-    );
-    return;
-  }
-  return uninstallDaemonDesktop(vaultPath);
-}
-
-/** 데스크톱 daemon 제거 — 서비스 중지·등록 해제. 실패는 호출측에서 안내. */
-export async function uninstallDaemonDesktop(vaultPath: string): Promise<void> {
-  const name = instanceName(vaultPath);
-  if (process.platform === 'darwin') {
-    const plist = darwinPlistPath(name);
-    await pExecFile('bash', ['-c', `launchctl unload ${shq(plist)} 2>/dev/null; rm -f ${shq(plist)}`], {
-      timeout: 15_000,
-    });
-    return;
-  }
-  if (process.platform === 'linux') {
-    await pExecFile('bash', ['-c', `systemctl --user disable --now gitvault-live@${name} 2>/dev/null || true`], {
-      timeout: 30_000,
-    });
-    return;
-  }
-  throw new Error('데스크톱 제거는 macOS·Linux 만 지원합니다.');
-}
-
-// ── macOS (launchd 사용자 에이전트) ──────────────────────────────────────
-
-function darwinPlistPath(name: string): string {
-  return join(homedir(), 'Library', 'LaunchAgents', `com.gitvault-live.${name}.plist`);
-}
-
-async function installDarwin(opts: DesktopInstallOpts): Promise<void> {
-  const name = instanceName(opts.vaultPath);
-  const dataDir = join(homedir(), 'Library', 'Application Support', 'gitvault-live');
-  mkdirSync(dataDir, { recursive: true });
-  const daemonJs = join(dataDir, 'daemon.js');
-  copyFileSync(opts.daemonSrc, daemonJs);
-
+export async function runCli(
+  args: string[],
+  opts: { pluginDir: string },
+): Promise<{ ok: boolean; output: string }> {
+  const cli = join(opts.pluginDir, 'cli.js');
+  if (!existsSync(cli)) return { ok: false, output: 'cli.js 가 없습니다 — 플러그인을 다시 설치하세요.' };
   const node = await resolveNode();
-  const env: Record<string, string> = {
-    ...node.env,
-    PATH: pathWith(node.program),
-    VAULT_PATH: opts.vaultPath,
-    DEVICE_ID: opts.deviceId,
-    ...aiEnv(opts.ai),
-  };
-  if (opts.remote?.trim()) env.REMOTE = opts.remote.trim();
-
-  const label = `com.gitvault-live.${name}`;
-  const log = join('/tmp', `ogs-daemon-${name}.log`);
-  const envXml = Object.entries(env)
-    .map(([k, v]) => `    <key>${xml(k)}</key><string>${xml(v)}</string>`)
-    .join('\n');
-  const plist = `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>${xml(label)}</string>
-  <key>ProgramArguments</key><array>
-    <string>${xml(node.program)}</string><string>${xml(daemonJs)}</string>
-  </array>
-  <key>EnvironmentVariables</key><dict>
-${envXml}
-  </dict>
-  <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>${xml(log)}</string>
-  <key>StandardErrorPath</key><string>${xml(log)}</string>
-</dict></plist>
-`;
-  const plistPath = darwinPlistPath(name);
-  mkdirSync(dirname(plistPath), { recursive: true });
-  writeFileSync(plistPath, plist);
-  await pExecFile('bash', ['-c', `launchctl unload ${shq(plistPath)} 2>/dev/null; launchctl load ${shq(plistPath)}`], {
-    timeout: 15_000,
-  });
+  try {
+    const { stdout, stderr } = await pExecFile(node.program, [cli, ...args], {
+      timeout: 120_000,
+      env: { ...process.env, ...node.env, GITVAULT_DAEMON_SRC: join(opts.pluginDir, 'daemon.js') },
+    });
+    return { ok: true, output: (stdout + stderr).trim() };
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return { ok: false, output: msg };
+  }
 }
-
-// ── Linux (systemd --user) ───────────────────────────────────────────────
-
-async function installLinux(opts: DesktopInstallOpts): Promise<void> {
-  const name = instanceName(opts.vaultPath);
-  const dataDir = join(homedir(), '.local', 'share', 'gitvault-live');
-  mkdirSync(dataDir, { recursive: true });
-  const daemonJs = join(dataDir, 'daemon.js');
-  copyFileSync(opts.daemonSrc, daemonJs);
-
-  const node = await resolveNode();
-  const cfgDir = join(homedir(), '.config', 'gitvault-live');
-  mkdirSync(cfgDir, { recursive: true });
-  const envLines = [`VAULT_PATH=${opts.vaultPath}`, `DEVICE_ID=${opts.deviceId}`, 'DEBOUNCE_MS=3000'];
-  if (opts.remote?.trim()) envLines.push(`REMOTE=${opts.remote.trim()}`);
-  for (const [k, v] of Object.entries(aiEnv(opts.ai))) envLines.push(`${k}=${v}`);
-  const nodeEnvLine = node.env.ELECTRON_RUN_AS_NODE ? 'ELECTRON_RUN_AS_NODE=1' : '';
-  if (nodeEnvLine) envLines.push(nodeEnvLine);
-  envLines.push(`PATH=${pathWith(node.program)}`);
-  writeFileSync(join(cfgDir, `${name}.env`), envLines.join('\n') + '\n');
-
-  const unitDir = join(homedir(), '.config', 'systemd', 'user');
-  mkdirSync(unitDir, { recursive: true });
-  const unit = `[Unit]
-Description=gitvault-live daemon (%i vault)
-After=network-online.target
-
-[Service]
-Type=simple
-EnvironmentFile=%h/.config/gitvault-live/%i.env
-ExecStart=${node.program} ${daemonJs}
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=default.target
-`;
-  writeFileSync(join(unitDir, 'gitvault-live@.service'), unit);
-  await pExecFile(
-    'bash',
-    ['-c', `systemctl --user daemon-reload && systemctl --user enable --now gitvault-live@${name}`],
-    { timeout: 30_000 },
-  );
-}
-
-// ── 공용 헬퍼 ─────────────────────────────────────────────────────────────
 
 /**
  * daemon 을 돌릴 node 실행부를 정한다.
@@ -259,24 +103,9 @@ async function resolveNode(): Promise<{ program: string; env: Record<string, str
   return { program: process.execPath, env: { ELECTRON_RUN_AS_NODE: '1' } };
 }
 
-/** 실행 프로그램 디렉터리를 최소 PATH 앞에 붙인다 (git·node 탐색 보장). */
-function pathWith(program: string): string {
-  const dir = dirname(program);
-  return dir && !BASE_PATH.split(':').includes(dir) ? `${dir}:${BASE_PATH}` : BASE_PATH;
-}
-
 /** POSIX 셸 single-quote 안전 삽입. */
 function shq(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
-}
-
-/** XML 텍스트/속성 이스케이프 (plist 값 안전 삽입). */
-function xml(s: string): string {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 }
 
 /**
@@ -312,4 +141,13 @@ export async function installDaemonWindows(vaultPath: string, remote?: string): 
 function quoteArg(a: string): string {
   if (!/[\s"']/.test(a)) return a;
   return '"' + a.replace(/"/g, '""') + '"';
+}
+
+/** Windows 제거: 관리자 권한 PowerShell 로 예약 작업을 삭제한다. */
+export async function uninstallDaemonWindows(vaultPath: string): Promise<void> {
+  const name = instanceName(vaultPath);
+  await pExec(
+    `powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Start-Process schtasks -Verb RunAs -ArgumentList '/Delete','/TN','gitvault-live-${name}','/F'"`,
+    { timeout: 15_000 },
+  );
 }
