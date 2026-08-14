@@ -20,6 +20,21 @@ await esbuild.build({
   minify: production,
 });
 
+// CLI 도 함께 번들(cli.js) — 플러그인이 daemon 설치·설정을 이 파일을 실행해서 처리한다.
+// 사용자가 CLI 를 미리 설치하지 않아도 동작하게 하려는 것.
+await esbuild.build({
+  entryPoints: ['../daemon/src/cli-bin.ts'],
+  bundle: true,
+  format: 'cjs',
+  platform: 'node',
+  target: 'node18',
+  outfile: 'cli.js',
+  external: ['fsevents'],
+  banner: { js: banner },
+  logLevel: 'info',
+  minify: production,
+});
+
 const ctx = await esbuild.context({
   entryPoints: ['src/main.ts'],
   bundle: true,

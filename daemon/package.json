@@ -5,7 +5,7 @@
   "description": "에이전트(헤드리스) vault git 클라이언트 — 변경 감시 → main 연속 commit/push, sync-down.",
   "main": "dist/index.js",
   "scripts": {
-    "build": "esbuild src/index.ts --bundle --platform=node --target=node18 --outfile=dist/index.js --external:fsevents",
+    "build": "esbuild src/index.ts --bundle --platform=node --target=node18 --outfile=dist/index.js --external:fsevents && esbuild src/cli-bin.ts --bundle --platform=node --target=node18 --outfile=dist/cli.js --external:fsevents",
     "typecheck": "tsc --noEmit",
     "smoke": "esbuild test/smoke.ts --bundle --platform=node --target=node18 --outfile=dist/smoke.cjs --external:fsevents && node dist/smoke.cjs"
   },

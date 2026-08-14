@@ -3,11 +3,12 @@ dist/
 *.log
 .DS_Store
 
-# plugin build output (esbuild → plugin/main.js, 번들된 plugin/daemon.js)
+# plugin build output (esbuild → plugin/main.js, 번들된 plugin/daemon.js, plugin/cli.js)
 main.js
 plugin/main.js
 daemon.js
 plugin/daemon.js
+plugin/cli.js
 *.js.map
 
 # test bundle output (esbuild) — glob 으로 신규 테스트도 자동 커버(개별 나열 시 누락 drift)
