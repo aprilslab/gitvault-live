@@ -1,8 +1,25 @@
-import { parseArgs } from '../../daemon/src/cli';
+import { parseArgs, run } from '../../daemon/src/cli';
+import { mkdtempSync, mkdirSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 
 function assert(cond: boolean, msg: string): void {
   if (!cond) throw new Error(`FAIL: ${msg}`);
   console.log(`  ok: ${msg}`);
+}
+
+/**
+ * run() 을 실 서비스(launchctl/systemctl) 건드리지 않고 검증하기 위한 가짜 deps.
+ * daemonSrc 는 기본적으로 빈 문자열 — GITVAULT_DAEMON_SRC 가 없는 터미널 wrapper 상황을 흉내낸다.
+ */
+function makeDeps(home: string, daemonSrc = '') {
+  return {
+    platform: 'linux' as NodeJS.Platform,
+    home,
+    nodeProgram: '/usr/bin/node',
+    daemonSrc,
+    runner: { run: (_cmd: string, _args: string[]) => ({ ok: true, out: '' }) },
+  };
 }
 
 function main(): void {
@@ -73,4 +90,72 @@ function main(): void {
   console.log('CLI ARGS OK');
 }
 
+/**
+ * 실 결함 재현: install.sh 가 심는 터미널 wrapper 는 GITVAULT_DAEMON_SRC 를 세팅하지 않는다.
+ * uninstall/status/logs 는 daemon.js 원본이 필요 없으므로 이 값 없이도 동작해야 하고,
+ * install/config 는 실제로 daemon.js 를 복사하므로 여전히 한국어 오류로 깔끔하게 실패해야 한다.
+ */
+function testRunDaemonSrcGate(): void {
+  const root = mkdtempSync(join(tmpdir(), 'ogs-cli-run-'));
+  try {
+    const home = join(root, 'home');
+    mkdirSync(home);
+    const vault = join(root, 'vault');
+    mkdirSync(vault);
+
+    const savedEnv = process.env.GITVAULT_DAEMON_SRC;
+    delete process.env.GITVAULT_DAEMON_SRC;
+    try {
+      // status: 설치된 것이 없어도 daemonSrc 관련 오류 없이 표(또는 빈 안내)를 출력해야 한다.
+      {
+        const out: string[] = [];
+        const code = run(['status'], { cwd: root, out: (s) => out.push(s), deps: makeDeps(home) });
+        assert(code === 0, 'status 는 GITVAULT_DAEMON_SRC 없이도 성공 종료');
+        assert(!out.join('\n').includes('daemon.js 원본을 찾을 수 없습니다'), 'status 는 daemonSrc 오류를 내지 않음');
+      }
+
+      // logs: daemonSrc 오류가 아니라 "로그 파일이 없습니다" 로 실패해야 한다(daemonSrc 게이트를 안 탐).
+      {
+        const out: string[] = [];
+        const code = run(['logs', vault], { cwd: root, out: (s) => out.push(s), deps: makeDeps(home) });
+        assert(code === 1, 'logs 는 로그 파일이 없으면 실패 종료(그러나 daemonSrc 때문은 아님)');
+        assert(!out.join('\n').includes('daemon.js 원본을 찾을 수 없습니다'), 'logs 는 daemonSrc 오류를 내지 않음');
+      }
+
+      // uninstall: 설치된 인스턴스가 없어도(정상 상황) daemonSrc 오류 없이 "설치된 daemon 이 없습니다" 로 안내한다.
+      {
+        const out: string[] = [];
+        const code = run(['uninstall', vault], { cwd: root, out: (s) => out.push(s), deps: makeDeps(home) });
+        assert(code === 0, 'uninstall 은 GITVAULT_DAEMON_SRC 없이도 성공 종료');
+        assert(!out.join('\n').includes('daemon.js 원본을 찾을 수 없습니다'), 'uninstall 은 daemonSrc 오류를 내지 않음');
+        assert(out.join('\n').includes('설치된 daemon 이 없습니다'), 'uninstall 은 파일 삭제만 시도하고 미설치를 정상 안내');
+      }
+
+      // install: daemon.js 를 실제로 복사해야 하므로 daemonSrc 가 없으면 여전히 깔끔하게 실패해야 한다.
+      {
+        const out: string[] = [];
+        const code = run(['install', vault], { cwd: root, out: (s) => out.push(s), deps: makeDeps(home) });
+        assert(code === 1, 'install 은 GITVAULT_DAEMON_SRC 없으면 실패 종료');
+        assert(out.join('\n').includes('daemon.js 원본을 찾을 수 없습니다'), 'install 은 한국어 오류로 실패');
+      }
+
+      // config: 내부적으로 install() 을 호출하므로 마찬가지로 daemonSrc 가 필요하다.
+      {
+        const out: string[] = [];
+        const code = run(['config', vault], { cwd: root, out: (s) => out.push(s), deps: makeDeps(home) });
+        assert(code === 1, 'config 는 GITVAULT_DAEMON_SRC 없으면 실패 종료');
+        assert(out.join('\n').includes('daemon.js 원본을 찾을 수 없습니다'), 'config 는 한국어 오류로 실패');
+      }
+    } finally {
+      if (savedEnv === undefined) delete process.env.GITVAULT_DAEMON_SRC;
+      else process.env.GITVAULT_DAEMON_SRC = savedEnv;
+    }
+
+    console.log('CLI RUN daemonSrc GATE OK');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 main();
+testRunDaemonSrcGate();

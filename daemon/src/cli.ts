@@ -165,6 +165,15 @@ export function run(
       return r.status ?? 0;
     }
 
+    if (args.command === 'uninstall') {
+      // uninstall 은 파일 삭제·서비스 정지만 한다 — daemon.js 원본을 복사하지 않으므로
+      // GITVAULT_DAEMON_SRC 가 없어도(터미널 wrapper 가 세팅 못 하는 경우 포함) 동작해야 한다.
+      const log = uninstall({ deps, vaultPath: args.vaultPath, purge: args.purge });
+      io.out(log.join('\n'));
+      return 0;
+    }
+
+    // install/config 만 daemon.js 번들을 실제로 복사한다(configure() 도 내부에서 install() 을 호출).
     if (!deps.daemonSrc || !existsSync(deps.daemonSrc)) {
       io.out('daemon.js 원본을 찾을 수 없습니다 (GITVAULT_DAEMON_SRC 확인)');
       return 1;
@@ -180,9 +189,7 @@ export function run(
             remote: args.remote,
             debounceMs: args.debounceMs,
           })
-        : args.command === 'config'
-          ? configure({ deps, vaultPath: args.vaultPath })
-          : uninstall({ deps, vaultPath: args.vaultPath, purge: args.purge });
+        : configure({ deps, vaultPath: args.vaultPath });
     io.out(log.join('\n'));
     return 0;
   } catch (e) {

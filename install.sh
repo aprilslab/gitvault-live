@@ -144,6 +144,11 @@ cp daemon/dist/cli.js "$CLI_DIR/gitvault-live.js"
 NODE_BIN="$(command -v node)"
 cat > "$CLI_DIR/gitvault-live" <<EOF
 #!/usr/bin/env bash
+# GITVAULT_DAEMON_SRC 가 이미 세팅돼 있으면(예: 플러그인이 넘긴 값) 그대로 두고, 없으면
+# 이 install.sh --system 이 심어둔 daemon.js 원본을 기본값으로 쓴다 — 터미널에서 바로
+# install/config 를 부를 수 있어야 한다(uninstall/status/logs 는 원래 이 값이 필요 없다).
+: "\${GITVAULT_DAEMON_SRC:=/opt/gitvault-live/daemon.js}"
+export GITVAULT_DAEMON_SRC
 exec "$NODE_BIN" "\$(dirname "\$0")/gitvault-live.js" "\$@"
 EOF
 chmod +x "$CLI_DIR/gitvault-live"
