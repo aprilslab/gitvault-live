@@ -1,0 +1,131 @@
+/**
+ * `gitvault-live` CLI — daemon 설치·설정·조회의 단일 진입점.
+ * 플러그인은 번들본(plugin/cli.js)을 실행하고, 터미널 사용자는 install.sh 가 심은 것을 쓴다.
+ * 출력은 사람이 읽는 텍스트다 — 플러그인이 그대로 모달에 보여준다.
+ */
+import { spawnSync } from 'child_process';
+import { existsSync } from 'fs';
+import { homedir } from 'os';
+import { InstallMode, instanceName } from '../../shared/install/paths';
+import { Runner, formatStatusTable, listInstances } from '../../shared/install/inventory';
+import { ManagerDeps, configure, install, uninstall } from '../../shared/install/manager';
+
+const USAGE = `gitvault-live — Obsidian vault 를 git 으로 동기화하는 daemon 관리
+
+사용법:
+  gitvault-live install [<vault>] [--system]   설치 + 설정 + 기동
+  gitvault-live config  [<vault>]              설정만 갱신하고 재시작
+  gitvault-live status  [<vault>]              설치 상태 (vault 생략 시 전체)
+  gitvault-live uninstall [<vault>] [--purge]  제거 + 잔여물 정리
+  gitvault-live logs [<vault>] [-f]            로그 보기
+
+<vault> 를 생략하면 현재 디렉터리를 vault 로 봅니다.`;
+
+export interface ParsedArgs {
+  command: string;
+  vaultPath: string;
+  mode: InstallMode;
+  purge: boolean;
+  follow: boolean;
+  error?: string;
+}
+
+const COMMANDS = ['install', 'config', 'status', 'uninstall', 'logs'];
+
+export function parseArgs(argv: string[], cwd: string): ParsedArgs {
+  const flags = argv.filter((a) => a.startsWith('-'));
+  const positional = argv.filter((a) => !a.startsWith('-'));
+  const command = positional[0] ?? '';
+  const base: ParsedArgs = {
+    command,
+    vaultPath: '',
+    mode: flags.includes('--system') ? 'system' : 'user',
+    purge: flags.includes('--purge'),
+    follow: flags.includes('-f') || flags.includes('--follow'),
+  };
+  if (!command) return { ...base, error: USAGE };
+  if (!COMMANDS.includes(command)) return { ...base, error: `알 수 없는 명령: ${command}\n\n${USAGE}` };
+  // status 만 vault 없이도 의미가 있다(전체 목록).
+  const vault = positional[1] ?? (command === 'status' ? '' : cwd);
+  return { ...base, vaultPath: vault };
+}
+
+const realRunner: Runner = {
+  run: (cmd, args) => {
+    const r = spawnSync(cmd, args, { encoding: 'utf8' });
+    return { ok: !r.error && r.status === 0, out: (r.stdout ?? '') + (r.stderr ?? '') };
+  },
+};
+
+/** daemon 을 돌릴 node 경로. 없으면 현재 프로세스 실행 파일. */
+function resolveNodeProgram(): string {
+  for (const p of ['/opt/homebrew/bin/node', '/usr/local/bin/node', '/usr/bin/node']) {
+    if (existsSync(p)) return p;
+  }
+  return process.execPath;
+}
+
+export function run(
+  argv: string[],
+  io: { cwd: string; out: (s: string) => void; deps?: Partial<ManagerDeps> },
+): number {
+  const args = parseArgs(argv, io.cwd);
+  if (args.error) {
+    io.out(args.error);
+    return args.command ? 2 : 0;
+  }
+
+  const deps: ManagerDeps = {
+    platform: process.platform,
+    home: homedir(),
+    runner: realRunner,
+    nodeProgram: resolveNodeProgram(),
+    // 기본값: 이 CLI 와 같은 디렉터리의 daemon.js (번들 배포 형태)
+    daemonSrc: process.env.GITVAULT_DAEMON_SRC ?? '',
+    ...io.deps,
+  };
+
+  try {
+    if (args.command === 'status') {
+      const all = listInstances(deps);
+      const shown = args.vaultPath
+        ? all.filter((i) => i.name === instanceName(args.vaultPath))
+        : all;
+      io.out(formatStatusTable(shown));
+      const dup = new Map<string, number>();
+      for (const i of all) dup.set(i.name, (dup.get(i.name) ?? 0) + 1);
+      for (const [name, n] of dup) {
+        if (n > 1) io.out(`\n경고: ${name} 이(가) user·system 두 모드로 설치돼 있습니다 — 중복 커밋 위험`);
+      }
+      return 0;
+    }
+
+    if (args.command === 'logs') {
+      const name = instanceName(args.vaultPath);
+      const log = `/tmp/ogs-daemon-${name}.log`;
+      if (!existsSync(log)) {
+        io.out(`로그 파일이 없습니다: ${log}`);
+        return 1;
+      }
+      const r = spawnSync('tail', args.follow ? ['-f', log] : ['-n', '200', log], { stdio: 'inherit' });
+      return r.status ?? 0;
+    }
+
+    if (!deps.daemonSrc || !existsSync(deps.daemonSrc)) {
+      io.out('daemon.js 원본을 찾을 수 없습니다 (GITVAULT_DAEMON_SRC 확인)');
+      return 1;
+    }
+
+    const log =
+      args.command === 'install'
+        ? install({ deps, vaultPath: args.vaultPath, mode: args.mode })
+        : args.command === 'config'
+          ? configure({ deps, vaultPath: args.vaultPath })
+          : uninstall({ deps, vaultPath: args.vaultPath, purge: args.purge });
+    io.out(log.join('\n'));
+    return 0;
+  } catch (e) {
+    io.out(`실패: ${e instanceof Error ? e.message : String(e)}`);
+    return 1;
+  }
+}
