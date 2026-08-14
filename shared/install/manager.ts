@@ -1,9 +1,10 @@
 /**
  * 설치·설정·제거 오케스트레이션.
  *
- * 정리 규칙의 핵심은 **daemon.js 공유**다. 모든 인스턴스가 같은 파일을 실행하므로, 인스턴스 하나를
- * 지우면서 파일까지 지우면 나머지가 죽는다 → 제거 전에 남은 인스턴스를 세고 마지막일 때만 삭제한다.
- * vault 안의 것(.git/ogs-device-id 등)은 설치물이 아니므로 건드리지 않는다.
+ * 정리 규칙의 핵심은 **공유 파일 보호**다. daemon.js 는 모든 인스턴스가 같은 파일을 실행하고, Linux
+ * 유닛 템플릿(`resolvePaths().servicePath`)은 같은 모드의 모든 인스턴스가 파일명에 이름 없이 하나를
+ * 공유한다 — 인스턴스 하나를 지우면서 이 파일들까지 지우면 나머지가 죽는다 → 제거 전에 남은 인스턴스를
+ * 세고 마지막일 때만 삭제한다. vault 안의 것(.git/ogs-device-id 등)은 설치물이 아니므로 건드리지 않는다.
  */
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
@@ -106,7 +107,14 @@ export function uninstall(o: { deps: ManagerDeps; vaultPath: string; purge?: boo
   return removeInstance(deps, target, o.purge ?? false);
 }
 
-/** 서비스 중지·정의 삭제 → 잔여물 정리. daemon.js 는 남은 인스턴스가 없을 때만 지운다. */
+/**
+ * 서비스 중지·정의 삭제 → 잔여물 정리. daemon.js 는 남은 인스턴스가 없을 때만 지운다.
+ *
+ * [CRITICAL] servicePath 도 daemon.js 와 같은 이유로 무조건 지우면 안 된다 — Linux 는
+ * `resolvePaths()` 가 모드×플랫폼별로 유닛 템플릿 파일을 **하나만** 두므로(파일명에 인스턴스 이름이
+ * 들어가지 않는다) 같은 모드의 다른 인스턴스가 그 파일을 공유해서 쓴다. macOS 는 plist 경로 자체에
+ * 인스턴스 이름이 들어가 항상 유일하므로, 이 가드를 걸어도 기존 동작(항상 삭제)이 그대로 유지된다.
+ */
 function removeInstance(deps: ManagerDeps, target: Instance, purge: boolean): string[] {
   const log: string[] = [];
   const paths = resolvePaths({
@@ -122,14 +130,27 @@ function removeInstance(deps: ManagerDeps, target: Instance, purge: boolean): st
     const sc = target.mode === 'system' ? ['systemctl'] : ['systemctl', '--user'];
     deps.runner.run(sc[0], [...sc.slice(1), 'disable', '--now', `gitvault-live@${target.name}`]);
   }
-  rmSync(target.servicePath, { force: true });
-  log.push(`서비스 정의 삭제: ${target.servicePath}`);
+
+  const remainingService = listInstances(deps).filter(
+    (i) => i.servicePath === target.servicePath && i.name !== target.name,
+  );
+  if (remainingService.length > 0) {
+    log.push(`서비스 정의 유지 — ${remainingService.map((i) => i.name).join('·')} 가 사용 중`);
+  } else {
+    rmSync(target.servicePath, { force: true });
+    log.push(`서비스 정의 삭제: ${target.servicePath}`);
+  }
 
   if (paths.envFile) {
     rmSync(paths.envFile, { force: true });
     log.push(`env 파일 삭제: ${paths.envFile}`);
   }
   rmSync(paths.logFile, { force: true });
+
+  if (deps.platform !== 'darwin') {
+    const sc = target.mode === 'system' ? ['systemctl'] : ['systemctl', '--user'];
+    deps.runner.run(sc[0], [...sc.slice(1), 'daemon-reload']);
+  }
 
   // [CRITICAL] daemon.js 는 공유 파일 — 남은 인스턴스가 있으면 지우면 안 된다.
   const remaining = listInstances(deps).filter((i) => i.daemonJs === paths.daemonJs);
