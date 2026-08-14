@@ -51,11 +51,23 @@ function listDarwin(home: string, runner: Runner): Instance[] {
     { dir: '/Library/LaunchDaemons', mode: 'system' },
   ];
   const runningOut = runner.run('launchctl', ['list']).out;
+  const runningLabels = new Set(
+    runningOut
+      .split('\n')
+      .map((line) => line.split('\t')[2])
+      .filter(Boolean),
+  );
 
   const out: Instance[] = [];
   for (const { dir, mode } of dirs) {
     if (!existsSync(dir)) continue;
-    for (const file of readdirSync(dir)) {
+    let files: string[] = [];
+    try {
+      files = readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const file of files) {
       const m = LABEL_RE.exec(file);
       if (!m) continue;
       const name = m[1];
@@ -74,8 +86,8 @@ function listDarwin(home: string, runner: Runner): Instance[] {
         mode,
         servicePath,
         daemonJs: resolvePaths({ mode, platform: 'darwin', name, home }).daemonJs,
-        running: runningOut.includes(`com.gitvault-live.${name}`),
-        ai: plistEnv(content, 'AI_COMMIT') === '1' && backend ? backend : '꺼짐',
+        running: runningLabels.has(`com.gitvault-live.${name}`),
+        ai: plistEnv(content, 'AI_COMMIT') === '1' && backend ? unescapeXml(backend) : '꺼짐',
       });
     }
   }
@@ -93,7 +105,13 @@ function listLinux(home: string, runner: Runner): Instance[] {
   const out: Instance[] = [];
   for (const { dir, mode } of sources) {
     if (!existsSync(dir)) continue;
-    for (const file of readdirSync(dir)) {
+    let files: string[] = [];
+    try {
+      files = readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const file of files) {
       if (!file.endsWith('.env')) continue;
       const name = file.slice(0, -4);
       let content = '';
@@ -113,13 +131,14 @@ function listLinux(home: string, runner: Runner): Instance[] {
       );
       const units = mode === 'user' ? userUnits : sysUnits;
       const backend = kv.get('AI_BACKEND');
+      const serviceName = `gitvault-live@${name}.service`;
       out.push({
         name,
         vaultPath: kv.get('VAULT_PATH') ?? '',
         mode,
         servicePath: resolvePaths({ mode, platform: 'linux', name, home }).servicePath,
         daemonJs: resolvePaths({ mode, platform: 'linux', name, home }).daemonJs,
-        running: units.includes(`gitvault-live@${name}`),
+        running: units.includes(serviceName),
         ai: kv.get('AI_COMMIT') === '1' && backend ? backend : '꺼짐',
       });
     }
