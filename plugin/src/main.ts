@@ -354,6 +354,29 @@ export default class GitSyncPlugin extends Plugin {
   }
 
   /**
+   * CLI 를 실행하며 출력이 줄 단위로 도착하는 대로 콜백한다 — 설정 화면 daemon 섹션의 실행 기록
+   * 로그박스가 이걸로 실시간 진행상황을 보여준다("설치 눌렀는데 아무 표시가 없다" 문제의 핵심 수정).
+   * `runDaemonCommand` 와 달리 vault 경로를 자동으로 붙이지 않는다 — 호출부가 로그 첫 줄에
+   * `$ gitvault-live …` 로 그대로 보여줄 완성된 인자 배열을 넘긴다(표시와 실행이 같은 배열이어야
+   * "터미널에서 똑같이 돌려볼 수 있다"는 말이 거짓이 되지 않는다). 토스트도 띄우지 않는다 — 결과
+   * 표시는 호출부(로그박스) 몫이다. 동시 실행 방지 락은 runDaemonCommand 와 공유한다.
+   */
+  async runDaemonCommandStreaming(
+    args: string[],
+    onLine: (line: string) => void,
+  ): Promise<{ ok: boolean; output: string; code: number | null } | null> {
+    const base = this.getBasePath();
+    if (!base) return null;
+    if (this.daemonCommandRunning) return null;
+    this.daemonCommandRunning = true;
+    try {
+      return await runCli(args, { pluginDir: dirname(this.daemonSrcPath(base)), onLine });
+    } finally {
+      this.daemonCommandRunning = false;
+    }
+  }
+
+  /**
    * 로컬 daemon 설치 시도. remote 미설정이면 설치하지 않고 false.
    * 성공 시 daemonEnabled=true, 실패 시 false 로 내려 매 로드마다 재시도하지 않는다.
    */

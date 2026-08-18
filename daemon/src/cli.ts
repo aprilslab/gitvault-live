@@ -17,7 +17,8 @@ const USAGE = `gitvault-live — Obsidian vault 를 git 으로 동기화하는 d
     [--remote <url>] [--device <id>] [--debounce <ms>]
                                                 data.json 없는 서버 설치용 — 인자가 data.json 보다 우선
   gitvault-live config  [<vault>]              설정만 갱신하고 재시작
-  gitvault-live status  [<vault>]              설치 상태 (vault 생략 시 전체)
+  gitvault-live status  [<vault>] [--json]     설치 상태 (vault 생략 시 전체)
+                                                --json 은 기계가 읽는 JSON 출력(플러그인 UI 용)
   gitvault-live uninstall [<vault>] [--purge]  제거 + 잔여물 정리
   gitvault-live logs [<vault>] [-f]            로그 보기
 
@@ -29,6 +30,7 @@ export interface ParsedArgs {
   mode: InstallMode;
   purge: boolean;
   follow: boolean;
+  json: boolean;
   deviceId?: string;
   remote?: string;
   debounceMs?: number;
@@ -42,6 +44,7 @@ export function parseArgs(argv: string[], cwd: string): ParsedArgs {
   let mode: InstallMode = 'user';
   let purge = false;
   let follow = false;
+  let json = false;
   let deviceId: string | undefined;
   let remote: string | undefined;
   let debounceMs: number | undefined;
@@ -69,6 +72,8 @@ export function parseArgs(argv: string[], cwd: string): ParsedArgs {
       purge = true;
     } else if (a === '-f' || a === '--follow') {
       follow = true;
+    } else if (a === '--json') {
+      json = true;
     } else if (a === '--remote') {
       remote = takeValue('--remote', i);
       i++;
@@ -96,6 +101,7 @@ export function parseArgs(argv: string[], cwd: string): ParsedArgs {
     mode,
     purge,
     follow,
+    json,
     deviceId,
     remote,
     debounceMs,
@@ -180,6 +186,13 @@ export function run(
       const shown = args.vaultPath
         ? all.filter((i) => i.name === instanceName(args.vaultPath))
         : all;
+      // --json 은 플러그인 UI 가 쓴다. vault 경로에 공백이 섞이면 표를 파싱해야 하는데, 그건
+      // 깨지기 쉬워서(정렬용 padEnd 는 사람이 읽기 위한 것이지 기계가 되짚을 형식이 아니다)
+      // listInstances() 가 이미 만든 구조를 그대로 내보낸다. 사람이 읽는 표는 기본값으로 유지.
+      if (args.json) {
+        io.out(JSON.stringify(shown));
+        return 0;
+      }
       io.out(formatStatusTable(shown));
       const dup = new Map<string, number>();
       for (const i of all) dup.set(i.name, (dup.get(i.name) ?? 0) + 1);

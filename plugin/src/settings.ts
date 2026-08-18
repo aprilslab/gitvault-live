@@ -5,6 +5,7 @@ import type GitSyncPlugin from './main';
 import { CUSTOM_BACKEND_ID, detectBackends } from '../../shared/ai/backends';
 import { BACKEND_CHOICES } from '../../shared/ai/CommitMessageService';
 import { enrichedGitPath } from '../../shared/gitEnv';
+import { renderDaemonSection } from './ui/DaemonSection';
 
 /**
  * blame·presence 표시이름 자동 감지 (설정의 displayName 이 비었을 때 사용).
@@ -203,46 +204,11 @@ export class GitSyncSettingTab extends PluginSettingTab {
         }),
       );
 
-    // ── 로컬 daemon: 설치·설정·제거는 gitvault-live CLI 로 위임(runDaemonCommand → runCli). ──
+    // ── 로컬 daemon: 설치·설정·제거·상태는 gitvault-live CLI 로 위임(DaemonSection → runCli). ──
     // Obsidian 종료 후에도 파일 변경을 감지해 origin/main 에 커밋하는 백그라운드 상주 프로세스.
     // 같은 기기에 설치되면 heartbeat lease 로 플러그인과 자동 교대(중복 커밋 없음, INSTALL.md §3-4).
-    new Setting(containerEl)
-      .setName('로컬 daemon (백그라운드 커밋)')
-      .setDesc('Obsidian 이 닫혀 있는 동안에도 vault 변경을 origin/main 에 반영합니다. 설치·설정은 gitvault-live CLI 가 처리합니다.')
-      .addButton((b) =>
-        b.setButtonText('설치').onClick(async () => {
-          b.setDisabled(true).setButtonText('설치 중…');
-          await this.plugin.runDaemonCommand(['install']);
-          b.setDisabled(false).setButtonText('설치');
-          this.display();
-        }),
-      )
-      .addButton((b) =>
-        b.setButtonText('설정 동기화').onClick(async () => {
-          await this.plugin.runDaemonCommand(['config']);
-        }),
-      )
-      .addButton((b) =>
-        b.setButtonText('제거').setWarning().onClick(async () => {
-          await this.plugin.runDaemonCommand(['uninstall']);
-          this.display();
-        }),
-      );
-
-    // [중요] 설정 화면 진입만으로 CLI 자식 프로세스를 띄우지 않는다. display() 는 버튼 클릭·탭 전환마다
-    // 다시 불리므로, 여기서 자동 조회를 걸면 화면을 여닫을 때마다 프로세스가 생긴다(멈춤 회귀 있었음).
-    // 조회는 사용자가 명시적으로 누를 때만.
-    const statusRow = new Setting(containerEl)
-      .setName('daemon 상태')
-      .setDesc('아래 버튼으로 조회합니다.')
-      .addButton((b) =>
-        b.setButtonText('상태 보기').onClick(async () => {
-          b.setDisabled(true).setButtonText('조회 중…');
-          const out = await this.plugin.runDaemonCommand(['status'], { silent: true });
-          statusRow.setDesc(out || '조회 실패');
-          b.setDisabled(false).setButtonText('상태 보기');
-        }),
-      );
+    // 렌더링은 별도 파일(ui/DaemonSection.ts)에 위임 — 이 파일이 계속 커지는 것을 막는다.
+    renderDaemonSection(containerEl, this.plugin);
 
     new Setting(containerEl).setName('표시 · 협업').setHeading();
 

@@ -1,7 +1,9 @@
-import { exec, execFile } from 'child_process';
+import { exec, execFile, spawn } from 'child_process';
 import { promisify } from 'util';
 import { existsSync } from 'fs';
 import { join } from 'path';
+import type { Instance } from '../../../shared/install/inventory';
+import type { InstallMode } from '../../../shared/install/paths';
 
 const pExec = promisify(exec);
 const pExecFile = promisify(execFile);
@@ -58,31 +60,107 @@ export function instanceName(vaultPath: string): string {
   return slug(base) || 'vault';
 }
 
+export type DaemonVaultState =
+  | { kind: 'unknown' }
+  | { kind: 'not-installed' }
+  | { kind: 'installed'; running: boolean; mode: InstallMode; ai: string; dualMode: boolean };
+
+/**
+ * `gitvault-live status --json` 출력에서 **이 vault 하나**의 상태만 골라낸다. 설정 화면은 이 기기에
+ * 있는 다른 vault 의 daemon 을 보여주면 안 되므로(사용자가 실제로 헷갈렸던 문제), 항상 name 으로
+ * 다시 좁힌다 — 이미 필터링된 JSON 이 와도, 필터링 없이 전체가 와도 안전하다.
+ * user·system 두 모드로 동시에 잡히면(같은 name 이 두 개) dualMode=true — 중복 커밋 위험 경고용.
+ * JSON 파싱 실패·예상과 다른 형태는 unknown 으로 — 잘못된 정보를 보여주기보다 "모른다"가 낫고,
+ * 크래시로 설정 화면 전체를 막지도 않는다.
+ */
+export function daemonStateForVault(jsonOutput: string, vaultPath: string): DaemonVaultState {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonOutput);
+  } catch {
+    return { kind: 'unknown' };
+  }
+  if (!Array.isArray(parsed)) return { kind: 'unknown' };
+
+  const name = instanceName(vaultPath);
+  const mine = parsed.filter(
+    (i): i is Instance => !!i && typeof i === 'object' && (i as Instance).name === name,
+  );
+  if (mine.length === 0) return { kind: 'not-installed' };
+
+  // 실행 중인 쪽을 대표로 보여준다 — 사용자가 알고 싶은 건 "동기화가 실제로 도는가" 이지,
+  // 두 모드 중 어느 쪽이 파일 목록에 먼저 나왔는가가 아니다. 전부 멈춰 있으면 첫 항목을 대표로.
+  const primary = mine.find((i) => i.running) ?? mine[0];
+  return {
+    kind: 'installed',
+    running: primary.running,
+    mode: primary.mode,
+    ai: primary.ai,
+    dualMode: mine.length > 1,
+  };
+}
+
 /**
  * 번들된 cli.js 를 실행한다. 설치·설정·제거·상태 조회가 전부 이 경로를 지난다 —
  * 설치 로직을 CLI 한 곳에만 두기 위해서다(터미널에서 쓰는 것과 같은 코드).
+ *
+ * `spawn` 으로 띄워 stdout/stderr 를 **줄 단위로 실시간 스트리밍**한다(설정 화면의 실행 기록
+ * 로그박스가 이 콜백으로 채워진다). 예전엔 execFile 로 프로세스가 끝나야만 결과를 받았는데,
+ * 그러면 "진행 상황이 안 보인다"는 문제가 그대로 남는다 — 이게 이 기능의 핵심이라 줄마다 바로
+ * 내보내야 한다. 그래도 반환값에는 전체 출력을 모아 돌려줘 기존 호출부(토스트만 쓰는 곳)는
+ * 그대로 동작한다.
  */
 export async function runCli(
   args: string[],
-  opts: { pluginDir: string },
-): Promise<{ ok: boolean; output: string }> {
+  opts: { pluginDir: string; onLine?: (line: string) => void },
+): Promise<{ ok: boolean; output: string; code: number | null }> {
   const cli = join(opts.pluginDir, 'cli.js');
-  if (!existsSync(cli)) return { ok: false, output: 'cli.js 가 없습니다 — 플러그인을 다시 설치하세요.' };
-  const node = await resolveNode();
-  try {
-    const { stdout, stderr } = await pExecFile(node.program, [cli, ...args], {
-      timeout: 120_000,
-      env: { ...process.env, ...node.env, GITVAULT_DAEMON_SRC: join(opts.pluginDir, 'daemon.js') },
-    });
-    return { ok: true, output: (stdout + stderr).trim() };
-  } catch (e) {
-    // CLI 는 실패 사유를 **stdout 한국어 문장**으로 찍고 종료코드로만 실패를 알린다(예: 서비스 기동
-    // 실패, 미설치). execFile 의 Error.message 에는 stdout 이 안 들어가므로 직접 꺼내야 사용자가
-    // 무엇이 잘못됐는지 본다 — 안 그러면 "Command failed" 만 뜬다.
-    const err = e as { stdout?: string; stderr?: string };
-    const captured = `${err.stdout ?? ''}${err.stderr ?? ''}`.trim();
-    return { ok: false, output: captured || (e instanceof Error ? e.message : String(e)) };
+  if (!existsSync(cli)) {
+    return { ok: false, output: 'cli.js 가 없습니다 — 플러그인을 다시 설치하세요.', code: null };
   }
+  const node = await resolveNode();
+
+  return new Promise((resolve) => {
+    const lines: string[] = [];
+    let carry = ''; // 아직 개행이 안 온 마지막 조각 — 다음 chunk 와 이어붙인다.
+
+    const feed = (chunk: Buffer): void => {
+      carry += chunk.toString('utf8');
+      const parts = carry.split('\n');
+      carry = parts.pop() ?? '';
+      for (const line of parts) {
+        lines.push(line);
+        opts.onLine?.(line);
+      }
+    };
+
+    const finish = (ok: boolean, code: number | null): void => {
+      if (carry) {
+        // 마지막 줄에 개행이 없어도(프로세스가 flush 없이 종료) 버리지 않는다.
+        lines.push(carry);
+        opts.onLine?.(carry);
+        carry = '';
+      }
+      resolve({ ok, output: lines.join('\n').trim(), code });
+    };
+
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(node.program, [cli, ...args], {
+        timeout: 120_000,
+        env: { ...process.env, ...node.env, GITVAULT_DAEMON_SRC: join(opts.pluginDir, 'daemon.js') },
+      });
+    } catch (e) {
+      resolve({ ok: false, output: e instanceof Error ? e.message : String(e), code: null });
+      return;
+    }
+
+    child.stdout?.on('data', feed);
+    child.stderr?.on('data', feed);
+    // spawn 자체 실패(실행파일 없음 등) — 'close' 가 안 오므로 여기서 마무리한다.
+    child.on('error', () => finish(false, null));
+    child.on('close', (code) => finish(code === 0, code));
+  });
 }
 
 /**

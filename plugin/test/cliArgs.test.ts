@@ -101,6 +101,12 @@ function main(): void {
   const u = parseArgs(['status', '--all'], '/cwd');
   assert(!!u.error, 'I5: 존재하지 않는 옵션은 명령과 무관하게 거부');
 
+  const v = parseArgs(['status', '/v/sue', '--json'], '/cwd');
+  assert(v.json === true, '--json 플래그 파싱');
+  assert(!v.error, '--json 은 알려진 옵션 — 사용법 오류 아님');
+  const w = parseArgs(['status'], '/cwd');
+  assert(w.json === false, '--json 없으면 기본 false');
+
   // C2: Electron 폴백일 때만 ELECTRON_RUN_AS_NODE 를 심는다(진짜 node 에는 불필요).
   assert(
     fallbackNodeEnv({ isElectron: true }).ELECTRON_RUN_AS_NODE === '1',
@@ -247,6 +253,41 @@ function testRunExitCodes(): void {
   }
 }
 
+/**
+ * `status --json`: 플러그인 UI(daemonStateForVault)가 파싱할 수 있는 유효한 JSON 이어야 하고,
+ * 기본(사람이 읽는 표) 출력은 그대로 유지돼야 한다 — 둘 다 같은 listInstances() 를 쓰지만
+ * 표현 형식만 갈린다.
+ */
+function testStatusJson(): void {
+  const root = mkdtempSync(join(tmpdir(), 'ogs-cli-json-'));
+  try {
+    const home = join(root, 'home');
+    mkdirSync(home);
+
+    // 설치된 게 없어도 --json 은 항상 파싱 가능한 배열이어야 한다(플러그인이 크래시하지 않게).
+    {
+      const out: string[] = [];
+      const code = run(['status', '--json'], { cwd: root, out: (s) => out.push(s), deps: makeDeps(home) });
+      assert(code === 0, 'status --json 은 설치된 게 없어도 0 으로 끝난다');
+      const parsed = JSON.parse(out.join('\n'));
+      assert(Array.isArray(parsed) && parsed.length === 0, 'status --json 은 빈 배열을 유효한 JSON 으로 출력');
+    }
+
+    // --json 이 없으면 여전히 사람이 읽는 문구(표 또는 안내)를 낸다 — JSON 이 기본을 밀어내지 않는다.
+    {
+      const out: string[] = [];
+      run(['status'], { cwd: root, out: (s) => out.push(s), deps: makeDeps(home) });
+      assert(out.join('\n').includes('설치된 daemon 이 없습니다'), 'status(기본) 는 여전히 사람이 읽는 안내');
+      assert(!out.join('\n').trim().startsWith('['), 'status(기본) 출력은 JSON 배열로 시작하지 않는다');
+    }
+
+    console.log('CLI STATUS --json OK');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 main();
 testRunDaemonSrcGate();
 testRunExitCodes();
+testStatusJson();

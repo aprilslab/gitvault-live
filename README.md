@@ -98,7 +98,7 @@ curl -fsSL .../install.sh | bash -s -- daemon --vault ~/notes --name notes  # �
 |------|------|
 | `gitvault-live install [<vault>] [--system]` | 설치 + 설정 도출 + 기동. `--remote`/`--device`/`--debounce` 로 인자 직접 지정 가능(서버용, `config` 는 안 받음) |
 | `gitvault-live config [<vault>]` | 설정만 갱신하고 재시작(재설치 없음) |
-| `gitvault-live status [<vault>]` | 설치 상태 확인 — vault 생략 시 이 기기의 인스턴스 전부 |
+| `gitvault-live status [<vault>] [--json]` | 설치 상태 확인 — vault 생략 시 이 기기의 인스턴스 전부. `--json` 은 기계가 읽는 출력(플러그인 UI 용) |
 | `gitvault-live uninstall [<vault>] [--purge]` | 제거 + 잔여물 정리(`--purge` 는 심어진 CLI 자체까지) |
 | `gitvault-live logs [<vault>] [-f]` | 로그 보기 |
 

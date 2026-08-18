@@ -30,13 +30,17 @@ gitvault-live install [<vault>] [--system]   설치 + 설정 도출 + 기동
   [--remote <url>] [--device <id>] [--debounce <ms>]
                                               data.json 없는 서버 설치용 — 인자가 data.json 보다 우선
 gitvault-live config  [<vault>]              설정만 갱신하고 재시작(재설치 없음)
-gitvault-live status  [<vault>]              인자 없으면 설치된 인스턴스 전부
+gitvault-live status  [<vault>] [--json]     인자 없으면 설치된 인스턴스 전부
+                                              --json 은 기계가 읽는 JSON(listInstances() 그대로) — 플러그인 UI 용
 gitvault-live uninstall [<vault>] [--purge]  서비스·잔여물 정리(--purge 는 심어진 CLI 까지)
 gitvault-live logs [<vault>] [-f]
 ```
 
 - `<vault>` 생략 시 cwd(단, `status` 는 생략 시 전체 목록이라 cwd 로 좁히지 않는다). 인스턴스 이름은
   기존 규칙 유지 — vault 디렉터리 이름의 slug.
+- `status --json`: 사람이 읽는 표(`formatStatusTable`)는 정렬용 `padEnd` 라 기계가 되짚어 파싱하면
+  vault 경로에 공백이 섞였을 때 깨진다. `--json` 은 그 대신 `listInstances()` 결과를 그대로
+  `JSON.stringify` 해 내보낸다 — 기본(사람이 읽는 표)은 그대로 유지.
 - `--system` 은 서버용(sudo, 전 사용자). 기본은 사용자 설치(sudo 없음).
 - `--remote`/`--device`/`--debounce` 는 **`install` 전용** — `config` 는 받지 않는다(항상 data.json 을
   다시 읽는다). data.json 이 없는 vault(플러그인 미설치 서버)에서 env 를 인자로만 채울 때 쓴다.

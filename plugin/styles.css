@@ -107,6 +107,60 @@
   font-style: italic;
 }
 
+/* 로컬 daemon 섹션 — 이 vault 상태 행 + 실행 기록 로그박스 */
+.ogs-daemon-status-text {
+  font-size: var(--font-ui-small);
+}
+.ogs-daemon-status-text.is-on {
+  color: var(--text-accent);
+}
+.ogs-daemon-status-text.is-warn {
+  color: var(--text-warning);
+}
+.ogs-daemon-status-text.is-off {
+  color: var(--text-muted);
+}
+.ogs-daemon-warning {
+  color: var(--text-warning);
+  font-size: var(--font-ui-smaller);
+  margin-top: 2px;
+}
+
+.ogs-daemon-log {
+  max-height: 200px;
+  overflow-y: auto;
+  overflow-x: auto;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  padding: 8px 10px;
+  margin-top: 6px;
+  font-family: var(--font-monospace, monospace);
+  font-size: var(--font-ui-smaller);
+}
+.ogs-daemon-log-line {
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-muted);
+  line-height: var(--line-height-normal);
+}
+.ogs-daemon-log-line.is-cmd {
+  color: var(--text-normal);
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.ogs-daemon-log-line.is-ok {
+  color: var(--text-accent);
+}
+.ogs-daemon-log-line.is-fail {
+  color: var(--text-error);
+}
+.ogs-daemon-log-placeholder {
+  color: var(--text-faint);
+  font-family: var(--font-interface);
+  font-size: var(--font-ui-smaller);
+}
+
 /* 라인 blame 거터 — muted·우측정렬·작은 글꼴, 본문과 시각적 분리 */
 .ogs-blame-gutter {
   display: inline-block;
