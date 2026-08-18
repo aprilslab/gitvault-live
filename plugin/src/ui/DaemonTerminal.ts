@@ -234,6 +234,9 @@ export function mountDaemonTerminal(containerEl: HTMLElement, plugin: GitSyncPlu
     const ticker = window.setInterval(() => session.notify(), 200);
     plugin.registerInterval(ticker);
 
+    // config(--yes 없이)만 사람이 답할 수 있는 대화형이다 — 그 경우에만 spawn 타임아웃을 끈다(D2).
+    // 나머지는 배치 실행이라 타임아웃으로 회수되는 게 정상(멈춘 프로세스가 계속 떠 있으면 안 된다).
+    const interactive = argv[0] === 'config' && !argv.includes('--yes');
     const res = await plugin.runDaemonCommandStreaming(
       argv,
       (line, stream) => {
@@ -243,6 +246,7 @@ export function mountDaemonTerminal(containerEl: HTMLElement, plugin: GitSyncPlu
       (child) => {
         session.child = child;
       },
+      { interactive },
     );
 
     window.clearInterval(ticker);

@@ -117,6 +117,14 @@ export function daemonStateForVault(jsonOutput: string, vaultPath: string): Daem
  *
  * onChild 는 실제 자식 프로세스 핸들을 호출부에 넘긴다 — 터미널 UI 의 [중단] 버튼이 이걸로
  * killCliProcess() 를 불러 실행 중인 명령을 죽인다.
+ *
+ * `interactive` 는 spawn 타임아웃 여부를 가른다. 대화형 `config` 는 사람이 답을 생각하는 동안
+ * 몇 분이고 멈춰 있을 수 있는 게 정상이라, 고정 타임아웃을 걸면 답변 도중 프로세스가 강제 종료된다
+ * (버그 D2). 그 외(설치·상태조회·`config --yes` 등)는 사람이 안 볼 수도 있는 배치 실행이라, 자식이
+ * 어떤 이유로든 멈춰버렸을 때 계속 떠 있지 않도록 타임아웃으로 회수한다 — 판단은 호출부(터미널)만
+ * 할 수 있다: 지금 돌리는 argv 가 사람 입력을 기다릴 수 있는지는 여기서 알 방법이 없다.
+ * `nonInteractiveTimeoutMs` 는 테스트 전용 주입 — 기본 120초를 그대로 기다리지 않고도 "타임아웃에
+ * 걸리면 실제로 죽는다"를 짧은 시간에 검증하기 위해서다.
  */
 export async function runCli(
   args: string[],
@@ -124,6 +132,8 @@ export async function runCli(
     pluginDir: string;
     onLine?: (line: string, stream: 'stdout' | 'stderr') => void;
     onChild?: (child: ChildProcess) => void;
+    interactive?: boolean;
+    nonInteractiveTimeoutMs?: number;
   },
 ): Promise<{ ok: boolean; output: string; code: number | null }> {
   const cli = join(opts.pluginDir, 'cli.js');
@@ -163,9 +173,13 @@ export async function runCli(
       // stdio 를 명시한다 — 기본값도 'pipe'라 child.stdin 은 원래도 쓰기 가능한 스트림이지만, 여기서
       // 명시해 "대화형 config 질문에 답을 흘려보낼 수 있다"는 게 우연이 아니라 의도임을 코드로 남긴다.
       // 실제로 답을 쓰는 쪽은 DaemonTerminal 의 입력창 — onChild 로 넘겨준 child.stdin 에 쓴다.
+      //
+      // [CRITICAL] interactive 일 땐 timeout 을 아예 안 건다 — 사람이 답을 고민하는 중에 spawn 의
+      // 고정 타임아웃이 프로세스를 죽이면 안 된다(D2). [중단] 버튼(killCliProcess)이 여전히 유일한
+      // 종료 수단이고, 그건 timeout 옵션과 무관하게 이미 동작한다.
       child = spawn(node.program, [cli, ...args], {
         stdio: ['pipe', 'pipe', 'pipe'],
-        timeout: 120_000,
+        ...(opts.interactive ? {} : { timeout: opts.nonInteractiveTimeoutMs ?? 120_000 }),
         env: { ...process.env, ...node.env, GITVAULT_DAEMON_SRC: join(opts.pluginDir, 'daemon.js') },
       });
     } catch (e) {

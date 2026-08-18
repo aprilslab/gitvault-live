@@ -122,8 +122,10 @@ function main(): void {
 
 /**
  * 실 결함 재현: install.sh 가 심는 터미널 wrapper 는 GITVAULT_DAEMON_SRC 를 세팅하지 않는다.
- * uninstall/status/logs 는 daemon.js 원본이 필요 없으므로 이 값 없이도 동작해야 하고,
- * install/config 는 실제로 daemon.js 를 복사하므로 여전히 한국어 오류로 깔끔하게 실패해야 한다.
+ * uninstall/status/logs/config 는 daemon.js 원본이 필요 없으므로 이 값 없이도 동작해야 하고,
+ * install 만 실제로 daemon.js 를 복사하므로 여전히 한국어 오류로 깔끔하게 실패해야 한다.
+ * (D1: config 는 예전엔 install() 을 그대로 호출해 daemonSrc 를 요구했지만, 이제 configure() 가
+ * 이미 설치된 daemon.js 를 재사용하고 복사하지 않으므로 이 게이트를 안 탄다.)
  */
 function testRunDaemonSrcGate(): void {
   const root = mkdtempSync(join(tmpdir(), 'ogs-cli-run-'));
@@ -170,12 +172,15 @@ function testRunDaemonSrcGate(): void {
         assert(out.join('\n').includes('daemon.js 원본을 찾을 수 없습니다'), 'install 은 한국어 오류로 실패');
       }
 
-      // config: 내부적으로 install() 을 호출하므로 마찬가지로 daemonSrc 가 필요하다.
+      // config: configure() 는 이미 설치된 daemon.js 를 재사용하고 복사하지 않으므로 daemonSrc 가
+      // 필요 없다 — daemonSrc 오류 없이 진짜 로직(미설치 안내)까지 도달해야 한다. --yes 로 대화형
+      // 경로(표준입력 대기)를 피해 결정적으로 검증한다.
       {
         const out: string[] = [];
-        const code = run(['config', vault], { cwd: root, out: (s) => out.push(s), deps: makeDeps(home) });
-        assert(code === 1, 'config 는 GITVAULT_DAEMON_SRC 없으면 실패 종료');
-        assert(out.join('\n').includes('daemon.js 원본을 찾을 수 없습니다'), 'config 는 한국어 오류로 실패');
+        const code = run(['config', vault, '--yes'], { cwd: root, out: (s) => out.push(s), deps: makeDeps(home) });
+        assert(!out.join('\n').includes('daemon.js 원본을 찾을 수 없습니다'), 'D1: config 는 daemonSrc 오류를 내지 않음');
+        assert(out.join('\n').includes('설치된 daemon 이 없습니다'), 'D1: config 는 미설치를 한국어로 안내(실제 로직에 도달)');
+        assert(code === 1, 'D1: 미설치 config 는 1 로 끝난다(daemonSrc 때문이 아니라 미설치라서)');
       }
     } finally {
       if (savedEnv === undefined) delete process.env.GITVAULT_DAEMON_SRC;

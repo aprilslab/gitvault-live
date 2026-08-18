@@ -374,13 +374,19 @@ export default class GitSyncPlugin extends Plugin {
     args: string[],
     onLine: (line: string, stream: 'stdout' | 'stderr') => void,
     onChild?: (child: ChildProcess) => void,
+    opts: { interactive?: boolean } = {},
   ): Promise<{ ok: boolean; output: string; code: number | null } | null> {
     const base = this.getBasePath();
     if (!base) return null;
     if (this.daemonCommandRunning) return null;
     this.daemonCommandRunning = true;
     try {
-      return await runCli(args, { pluginDir: dirname(this.daemonSrcPath(base)), onLine, onChild });
+      return await runCli(args, {
+        pluginDir: dirname(this.daemonSrcPath(base)),
+        onLine,
+        onChild,
+        interactive: opts.interactive,
+      });
     } finally {
       this.daemonCommandRunning = false;
     }

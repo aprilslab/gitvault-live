@@ -52,12 +52,11 @@ Obsidian vault(=git repo 1:1)를 순수 git 으로 동기화. 대상=git 비개�
 
 ## 배포(수동 갱신)
 
-`gitvault-live install`/`config` 는 터미널에서 `GITVAULT_DAEMON_SRC` 를 안 주더라도 동작한다 —
-install.sh 가 심는 CLI 래퍼가 기본값으로 `/opt/gitvault-live/daemon.js`(`--system` 설치가 심는 그
-자리)를 쓴다(`uninstall`/`status`/`logs` 는 애초에 이 값이 필요 없다). 다만 그 기본값은 이미 설치된
-daemon.js 자기 자신이라 `config` 를 돌려도 코드가 새로 갱신되진 않는다(파일을 자기 자신에 복사하는
-셈) — **설정 재적용**일 뿐 코드 재배포가 아니다. 새 빌드로 실제 코드를 바꾸려면 여전히 아래처럼
-수동으로 daemon.js 를 먼저 교체해야 한다.
+`GITVAULT_DAEMON_SRC` 가 필요한 명령은 `install` 뿐이다 — daemon.js 번들을 실제로 복사하는 유일한
+경로라서다. `config` 는 이미 설치된 daemon.js 를 그대로 두고 서비스 정의(plist/systemd env)만 다시
+쓰고 재시작하므로 이 값이 아예 필요 없다(`uninstall`/`status`/`logs` 와 마찬가지). 그래서 `config` 는
+**항상 설정 재적용일 뿐 코드 재배포가 아니다** — daemon.js 자체를 절대 건드리지 않는다. 새 빌드로
+실제 코드를 바꾸려면 여전히 아래처럼 수동으로 daemon.js 를 먼저 교체해야 한다.
 
 - 데스크톱 플러그인: `plugin/{main.js,daemon.js,cli.js}` 를 각 vault `.obsidian/plugins/gitvault-live/` 로 복사(data.json·manifest·styles 는 유지) → Obsidian 플러그인 리로드 필요(코드 반영). **`cli.js` 를 빠뜨리면** 설정 화면의 설치/설정동기화/제거 버튼과 daemon 커맨드가 전부 "cli.js 가 없습니다" 로 실패한다 — 플러그인은 daemon 작업을 전적으로 이 번들에 위임한다.
 - 로컬 daemon(macOS launchd): `~/Library/Application Support/gitvault-live/daemon.js` 교체 후 `launchctl kickstart -k gui/$UID/com.gitvault-live.<name>`.

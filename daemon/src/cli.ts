@@ -366,10 +366,9 @@ function runInteractiveConfig(o: { deps: ManagerDeps; vaultPath: string; io: Con
       return 0;
     }
 
-    const res = install({
+    const res = configure({
       deps,
       vaultPath,
-      mode: found.mode,
       deviceId: deviceId || undefined,
       remote: remote || undefined,
       debounceMs,
@@ -460,14 +459,31 @@ export function run(
       return res.ok ? 0 : 1;
     }
 
-    // install/config 만 daemon.js 번들을 실제로 복사한다(configure() 도 내부에서 install() 을 호출).
-    if (!deps.daemonSrc || !existsSync(deps.daemonSrc)) {
-      io.out('daemon.js 원본을 찾을 수 없습니다 (GITVAULT_DAEMON_SRC 확인)');
-      return 1;
+    // install 만 daemon.js 번들을 실제로 복사한다 — daemonSrc 가 필요한 건 이 명령뿐이다.
+    // [CRITICAL] config 는 여기 포함시키지 않는다 — configure() 는 이미 설치된 daemon.js 를 그대로
+    // 두고 설정만 다시 쓰므로, daemon.js 원본이 없어도(터미널에서 GITVAULT_DAEMON_SRC 를 안 세팅한
+    // 흔한 경우 포함) 동작해야 한다. 예전엔 이 게이트가 install/config 를 함께 막아서, 설정만
+    // 바꾸려고 `gitvault-live config` 를 친 사용자가 아무 이유 없이 막혔다.
+    if (args.command === 'install') {
+      if (!deps.daemonSrc || !existsSync(deps.daemonSrc)) {
+        io.out('daemon.js 원본을 찾을 수 없습니다 (GITVAULT_DAEMON_SRC 확인)');
+        return 1;
+      }
+      const res = install({
+        deps,
+        vaultPath: args.vaultPath,
+        mode: args.mode,
+        deviceId: args.deviceId,
+        remote: args.remote,
+        debounceMs: args.debounceMs,
+      });
+      io.out(res.log.join('\n'));
+      // [CRITICAL] 서비스 기동 실패를 0 으로 끝내면 "설치 성공인데 daemon 은 안 도는" 상태가 된다.
+      return res.ok ? 0 : 1;
     }
 
-    // `config` 는 --yes 가 없으면 대화형이다 — 나머지(install/`config --yes`)는 기존 동기 경로 그대로.
-    if (args.command === 'config' && !args.yes) {
+    // 여기부턴 config 만 남는다. --yes 가 없으면 대화형이다.
+    if (!args.yes) {
       const canReadStdin = io.canReadStdin ?? defaultCanReadStdin;
       if (!canReadStdin()) {
         io.out(
@@ -479,19 +495,8 @@ export function run(
       return runInteractiveConfig({ deps, vaultPath: args.vaultPath, io: { out: io.out, readLine } });
     }
 
-    const res =
-      args.command === 'install'
-        ? install({
-            deps,
-            vaultPath: args.vaultPath,
-            mode: args.mode,
-            deviceId: args.deviceId,
-            remote: args.remote,
-            debounceMs: args.debounceMs,
-          })
-        : configure({ deps, vaultPath: args.vaultPath });
+    const res = configure({ deps, vaultPath: args.vaultPath });
     io.out(res.log.join('\n'));
-    // [CRITICAL] 서비스 기동 실패를 0 으로 끝내면 "설치 성공인데 daemon 은 안 도는" 상태가 된다.
     return res.ok ? 0 : 1;
   } catch (e) {
     io.out(`실패: ${e instanceof Error ? e.message : String(e)}`);

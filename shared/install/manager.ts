@@ -68,17 +68,26 @@ function runStep(
   return false;
 }
 
-export function install(o: {
+/**
+ * install()·configure() 가 공유하는 서비스 정의 적용 로직.
+ *
+ * `copyDaemon` 이 핵심 분기다 — install() 은 daemon.js 번들을 새로 복사해야 하니 true, configure()
+ * 는 이미 설치된 daemon.js 를 그대로 두고 서비스 정의(plist/systemd env)만 다시 써야 하니 false.
+ * `paths.daemonJs` 는 `resolvePaths(mode, platform, name, home)` 로 결정되는 값이라 install() 이 원래
+ * 복사했던 자리, configure() 가 재사용하는 자리(= listInstances() 가 돌려주는 found.daemonJs)와
+ * 항상 같은 경로를 가리킨다 — 별도로 "찾아서 넘겨줄" 필요가 없다.
+ */
+function applyServiceDefinition(o: {
   deps: ManagerDeps;
   vaultPath: string;
   mode: InstallMode;
   deviceId?: string;
   remote?: string;
   debounceMs?: number;
-  /** 지정하면 data.json 의 AI 설정 대신 이 값을 쓴다 — `gitvault-live config` 대화형 프롬프트 전용. */
   ai?: AiEnvOverride;
+  copyDaemon: boolean;
 }): ManagerResult {
-  const { deps, vaultPath, mode } = o;
+  const { deps, vaultPath, mode, copyDaemon } = o;
   const name = instanceName(vaultPath);
   const log: string[] = [];
   let ok = true;
@@ -94,8 +103,10 @@ export function install(o: {
 
   const paths = resolvePaths({ mode, platform: deps.platform, name, home: deps.home });
   mkdirSync(paths.dataDir, { recursive: true });
-  copyFileSync(deps.daemonSrc, paths.daemonJs);
-  log.push(`daemon.js 설치: ${paths.daemonJs}`);
+  if (copyDaemon) {
+    copyFileSync(deps.daemonSrc, paths.daemonJs);
+    log.push(`daemon.js 설치: ${paths.daemonJs}`);
+  }
 
   // 서비스 env = vault 설정에서 도출한 값 + node 실행부 요구 env(Electron-as-node) + 보강 PATH.
   // PATH 는 마지막에 둬서 다른 출처가 덮지 않게 한다(최소 PATH 로 뜨면 git-lfs·AI CLI 를 못 찾는다).
@@ -157,14 +168,52 @@ export function install(o: {
   return { ok, log };
 }
 
-/** 설정만 다시 심고 재시작한다(재설치 없이). */
-export function configure(o: { deps: ManagerDeps; vaultPath: string }): ManagerResult {
+export function install(o: {
+  deps: ManagerDeps;
+  vaultPath: string;
+  mode: InstallMode;
+  deviceId?: string;
+  remote?: string;
+  debounceMs?: number;
+  /** 지정하면 data.json 의 AI 설정 대신 이 값을 쓴다 — `gitvault-live config` 대화형 프롬프트 전용. */
+  ai?: AiEnvOverride;
+}): ManagerResult {
+  return applyServiceDefinition({ ...o, copyDaemon: true });
+}
+
+/**
+ * 설정만 다시 심고 재시작한다(재설치 없이).
+ *
+ * [CRITICAL] daemon.js 를 복사하지 않는다 — 이미 설치된 daemon.js 가 그대로 있으므로 설정만 바꾸는데
+ * daemon.js 원본(`deps.daemonSrc`)이 있어야 할 이유가 없다. 예전엔 install() 을 그대로 호출해 매번
+ * 복사까지 했는데, 그러면 `GITVAULT_DAEMON_SRC` 없이 터미널에서 `gitvault-live config` 만 쳐도 실패했다
+ * (설정을 안 바꿔도 되는데 daemon.js 원본부터 찾는 건 배보다 배꼽). `deviceId`/`remote`/`debounceMs`/`ai`
+ * 를 받는 이유는 대화형 프롬프트(cli.ts runInteractiveConfig)가 사용자가 방금 답한 값을 그대로
+ * 반영해야 하기 때문 — 안 주면 예전처럼 data.json 값을 그대로 다시 적용한다.
+ */
+export function configure(o: {
+  deps: ManagerDeps;
+  vaultPath: string;
+  deviceId?: string;
+  remote?: string;
+  debounceMs?: number;
+  ai?: AiEnvOverride;
+}): ManagerResult {
   const { deps, vaultPath } = o;
   const name = instanceName(vaultPath);
   const found = listInstances(deps).find((i) => i.name === name);
   // 설치가 없으면 갱신할 대상이 없다 = 실패(0 으로 끝내면 스크립트가 성공으로 오해한다).
   if (!found) return { ok: false, log: [`설치된 daemon 이 없습니다: ${name} — 먼저 install 하세요`] };
-  return install({ deps, vaultPath, mode: found.mode });
+  return applyServiceDefinition({
+    deps,
+    vaultPath,
+    mode: found.mode,
+    deviceId: o.deviceId,
+    remote: o.remote,
+    debounceMs: o.debounceMs,
+    ai: o.ai,
+    copyDaemon: false,
+  });
 }
 
 export function uninstall(o: { deps: ManagerDeps; vaultPath: string; purge?: boolean }): ManagerResult {

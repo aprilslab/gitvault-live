@@ -261,9 +261,53 @@ function testLinux(): void {
   }
 }
 
+/**
+ * D1 회귀: configure() 는 daemon.js 원본이 없어도(=deps.daemonSrc 가 존재하지 않는 경로여도)
+ * 성공해야 한다 — 이미 설치된 daemon.js 를 재사용하고 복사를 시도하지 않는다는 뜻이다. 복사를
+ * 시도했다면 존재하지 않는 경로라 copyFileSync 가 ENOENT 로 던졌을 것이므로, 예외 없이 성공하는
+ * 것 자체가 "복사 안 함"의 증거다. 그래도 서비스 정의는 다시 쓰고 재시작해야 한다(설정 재적용은
+ * 진짜로 일어나야 하니까).
+ */
+function testConfigureWithoutDaemonSrc(): void {
+  const root = mkdtempSync(join(tmpdir(), 'ogs-mgr-noSrc-'));
+  try {
+    const home = join(root, 'home');
+    mkdirSync(home);
+    const daemonSrc = join(root, 'daemon.js');
+    writeFileSync(daemonSrc, '// daemon');
+    const vault = join(root, 'vault');
+    mkdirSync(vault);
+
+    // 정상 daemonSrc 로 먼저 설치해 둔다(설치 자체는 이 테스트 범위 밖).
+    const { deps } = makeDeps('linux', home, daemonSrc);
+    install({ deps, vaultPath: vault, mode: 'user' });
+
+    const daemonJsPath = join(home, '.local', 'share', 'gitvault-live', 'daemon.js');
+    const before = readFileSync(daemonJsPath, 'utf8');
+
+    // daemonSrc 를 존재하지 않는 경로로 바꾼 deps 로 configure() 를 부른다.
+    const missingSrc = join(root, 'does-not-exist.js');
+    const { deps: noSrcDeps, calls } = makeDeps('linux', home, missingSrc);
+    const res = configure({ deps: noSrcDeps, vaultPath: vault });
+
+    assert(res.ok === true, 'D1: daemon.js 원본이 없어도 configure() 성공');
+    assert(!res.log.some((l) => l.includes('daemon.js 설치')), 'D1: daemon.js 복사 로그가 없다(복사 안 함)');
+    assert(readFileSync(daemonJsPath, 'utf8') === before, 'D1: 설치된 daemon.js 내용이 그대로 유지된다');
+    assert(
+      calls.some((c) => c.join(' ') === 'systemctl --user restart gitvault-live@vault'),
+      'D1: 그래도 서비스 정의는 다시 쓰고 재시작한다',
+    );
+
+    console.log('CONFIGURE WITHOUT DAEMON SRC OK');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 function main(): void {
   testDarwin();
   testLinux();
+  testConfigureWithoutDaemonSrc();
   console.log('INSTALL MANAGER OK');
 }
 
