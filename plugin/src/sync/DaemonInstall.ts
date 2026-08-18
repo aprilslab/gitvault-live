@@ -160,7 +160,11 @@ export async function runCli(
 
     let child: ChildProcess;
     try {
+      // stdio 를 명시한다 — 기본값도 'pipe'라 child.stdin 은 원래도 쓰기 가능한 스트림이지만, 여기서
+      // 명시해 "대화형 config 질문에 답을 흘려보낼 수 있다"는 게 우연이 아니라 의도임을 코드로 남긴다.
+      // 실제로 답을 쓰는 쪽은 DaemonTerminal 의 입력창 — onChild 로 넘겨준 child.stdin 에 쓴다.
       child = spawn(node.program, [cli, ...args], {
+        stdio: ['pipe', 'pipe', 'pipe'],
         timeout: 120_000,
         env: { ...process.env, ...node.env, GITVAULT_DAEMON_SRC: join(opts.pluginDir, 'daemon.js') },
       });
@@ -176,6 +180,22 @@ export async function runCli(
     child.on('error', () => finish(false, null));
     child.on('close', (code) => finish(code === 0, code));
   });
+}
+
+/**
+ * 실행 중인 자식의 stdin 에 한 줄을 흘려보낸다 — `gitvault-live config` 의 대화형 질문에 터미널
+ * 입력창이 답하는 경로. 자식이 이미 끝났거나(exitCode !== null) stdin 이 닫혀있으면 조용히 false —
+ * 이미 끝난 프로세스에 쓰면 EPIPE 로 죽는데, 그건 사용자 입력 실수(타이밍)일 뿐 앱을 흔들 이유가 아니다.
+ */
+export function writeToChildStdin(child: ChildProcess, line: string): boolean {
+  if (child.exitCode !== null || child.killed) return false;
+  if (!child.stdin || child.stdin.destroyed) return false;
+  try {
+    child.stdin.write(`${line}\n`);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** [중단] 버튼이 부르는 종료 헬퍼. SIGTERM 으로 얌전히 요청하고, 안 죽으면 잠시 후 SIGKILL 로 확정한다. */

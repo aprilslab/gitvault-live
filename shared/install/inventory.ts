@@ -20,14 +20,31 @@ export interface Instance {
   running: boolean;
   /** 표시용 — AI 백엔드 id 또는 '꺼짐'. */
   ai: string;
+  /**
+   * 서비스 정의(plist EnvironmentVariables / systemd EnvironmentFile)에 실제로 심긴 env 전체.
+   * `gitvault-live config` 대화형 프롬프트가 "지금 daemon 에 뭐가 설정돼 있나"를 판단하는 근거다 —
+   * 여기서 한 번 파싱해 두면 대화형 프롬프트가 두 번째 파서를 새로 만들 필요가 없다.
+   */
+  env: Record<string, string>;
 }
 
 const LABEL_RE = /^com\.gitvault-live\.(.+)\.plist$/;
 
-/** plist 의 EnvironmentVariables 에서 키 하나를 뽑는다(정규식 — 의존성 없이 충분하다). */
-function plistEnv(content: string, key: string): string | null {
-  const m = new RegExp(`<key>${key}</key>\\s*<string>([^<]*)</string>`).exec(content);
-  return m ? m[1] : null;
+/**
+ * plist 의 `EnvironmentVariables` dict 안에 있는 키·값 전부를 뽑는다. dict 블록으로 먼저 범위를
+ * 좁히는 이유는 `<key>Label</key><string>…</string>` 처럼 plist 다른 곳의 키·문자열 쌍까지
+ * env 로 오인하면 안 되기 때문이다.
+ */
+function plistEnvAll(content: string): Record<string, string> {
+  const block = /<key>EnvironmentVariables<\/key>\s*<dict>([\s\S]*?)<\/dict>/.exec(content);
+  const body = block ? block[1] : '';
+  const out: Record<string, string> = {};
+  const re = /<key>([^<]+)<\/key>\s*<string>([^<]*)<\/string>/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(body))) {
+    out[unescapeXml(m[1])] = unescapeXml(m[2]);
+  }
+  return out;
 }
 
 function unescapeXml(s: string): string {
@@ -78,8 +95,9 @@ function listDarwin(home: string, runner: Runner): Instance[] {
       } catch {
         continue;
       }
-      const vaultPath = unescapeXml(plistEnv(content, 'VAULT_PATH') ?? '');
-      const backend = plistEnv(content, 'AI_BACKEND');
+      const env = plistEnvAll(content);
+      const vaultPath = env.VAULT_PATH ?? '';
+      const backend = env.AI_BACKEND;
       out.push({
         name,
         vaultPath,
@@ -87,7 +105,8 @@ function listDarwin(home: string, runner: Runner): Instance[] {
         servicePath,
         daemonJs: resolvePaths({ mode, platform: 'darwin', name, home }).daemonJs,
         running: runningLabels.has(`com.gitvault-live.${name}`),
-        ai: plistEnv(content, 'AI_COMMIT') === '1' && backend ? unescapeXml(backend) : '꺼짐',
+        ai: env.AI_COMMIT === '1' && backend ? backend : '꺼짐',
+        env,
       });
     }
   }
@@ -150,6 +169,7 @@ function listLinux(home: string, runner: Runner): Instance[] {
         daemonJs: resolvePaths({ mode, platform: 'linux', name, home }).daemonJs,
         running: isActive(runner, mode, name),
         ai: kv.get('AI_COMMIT') === '1' && backend ? backend : '꺼짐',
+        env: Object.fromEntries(kv),
       });
     }
   }

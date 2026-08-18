@@ -76,6 +76,7 @@ export function canonicalArgv(p: ParsedArgs): string[] {
   if (p.remote) out.push('--remote', p.remote);
   if (p.deviceId) out.push('--device', p.deviceId);
   if (p.debounceMs !== undefined) out.push('--debounce', String(p.debounceMs));
+  if (p.yes) out.push('--yes');
   return out;
 }
 

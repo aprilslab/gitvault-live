@@ -9,7 +9,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { InstallMode, instanceName, resolvePaths } from './paths';
-import { deriveEnv, readVaultSettings, servicePathEnv } from './env';
+import { AiEnvOverride, deriveEnv, readVaultSettings, servicePathEnv } from './env';
 import { darwinPlist, envFileContent, systemdUnit } from './units';
 import { Instance, Runner, listInstances } from './inventory';
 
@@ -75,6 +75,8 @@ export function install(o: {
   deviceId?: string;
   remote?: string;
   debounceMs?: number;
+  /** 지정하면 data.json 의 AI 설정 대신 이 값을 쓴다 — `gitvault-live config` 대화형 프롬프트 전용. */
+  ai?: AiEnvOverride;
 }): ManagerResult {
   const { deps, vaultPath, mode } = o;
   const name = instanceName(vaultPath);
@@ -104,6 +106,7 @@ export function install(o: {
       deviceId: o.deviceId,
       remote: o.remote,
       debounceMs: o.debounceMs,
+      ai: o.ai,
     }),
     ...(deps.nodeEnv ?? {}),
     PATH: servicePathEnv(deps.nodeProgram, deps.home),

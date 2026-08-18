@@ -131,7 +131,9 @@ export default class GitSyncPlugin extends Plugin {
     });
     const daemonCommands: Array<[string, string, string[]]> = [
       ['ogs-daemon-install', 'daemon 설치 (백그라운드 동기화)', ['install']],
-      ['ogs-daemon-config', 'daemon 설정 동기화', ['config']],
+      // --yes: 커맨드 팔레트는 사람이 타이핑으로 답할 수 없는 자동화 경로다 — `config` 가 기본으로
+      // 대화형이 되면서, 여기서도 --yes 를 안 붙이면 첫 질문에서 표준입력 없이 멈춘 것처럼 보인다.
+      ['ogs-daemon-config', 'daemon 설정 동기화', ['config', '--yes']],
       ['ogs-daemon-status', 'daemon 상태 보기', ['status']],
       ['ogs-daemon-uninstall', 'daemon 제거', ['uninstall']],
     ];

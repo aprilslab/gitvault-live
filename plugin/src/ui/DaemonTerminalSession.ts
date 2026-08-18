@@ -1,7 +1,9 @@
 import type { ChildProcess } from 'child_process';
 import type { DaemonVaultState } from '../sync/DaemonInstall';
 
-export type TerminalLineKind = 'cmd' | 'stdout' | 'stderr' | 'ok' | 'fail' | 'info' | 'cancelled';
+// 'input': 실행 중인 명령(예: 대화형 config)에 사용자가 답으로 보낸 줄 — 자식이 다시 그려주는 게
+// 아니라 터미널이 직접 에코한다(진짜 터미널이 타이핑을 즉시 보여주는 것과 같은 이유).
+export type TerminalLineKind = 'cmd' | 'stdout' | 'stderr' | 'ok' | 'fail' | 'info' | 'cancelled' | 'input';
 
 export interface TerminalLine {
   text: string;

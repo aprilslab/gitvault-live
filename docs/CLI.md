@@ -29,7 +29,7 @@ daemon 설치 로직이 **세 곳에 중복**돼 있고, 그중 둘은 **같은 
 gitvault-live install [<vault>] [--system]   설치 + 설정 도출 + 기동
   [--remote <url>] [--device <id>] [--debounce <ms>]
                                               data.json 없는 서버 설치용 — 인자가 data.json 보다 우선
-gitvault-live config  [<vault>]              설정만 갱신하고 재시작(재설치 없음)
+gitvault-live config  [<vault>] [--yes]      대화형으로 현재 설정을 확인·수정 후 재시작(재설치 없음)
 gitvault-live status  [<vault>] [--json]     인자 없으면 설치된 인스턴스 전부
                                               --json 은 기계가 읽는 JSON(listInstances() 그대로) — 플러그인 UI 용
 gitvault-live uninstall [<vault>] [--purge]  서비스·잔여물 정리(--purge 는 심어진 CLI 까지)
@@ -42,13 +42,57 @@ gitvault-live logs [<vault>] [-f]
   vault 경로에 공백이 섞였을 때 깨진다. `--json` 은 그 대신 `listInstances()` 결과를 그대로
   `JSON.stringify` 해 내보낸다 — 기본(사람이 읽는 표)은 그대로 유지.
 - `--system` 은 서버용(sudo, 전 사용자). 기본은 사용자 설치(sudo 없음).
-- `--remote`/`--device`/`--debounce` 는 **`install` 전용** — `config` 는 받지 않는다(항상 data.json 을
-  다시 읽는다). data.json 이 없는 vault(플러그인 미설치 서버)에서 env 를 인자로만 채울 때 쓴다.
+- `--remote`/`--device`/`--debounce` 는 **`install` 전용** — `config` 는 받지 않는다. `config` 는 대화형
+  질문(아래)으로 값을 받거나, `--yes` 로 예전처럼 data.json 을 다시 읽는다.
 - 종료코드: 성공 0, 사용법 오류 2, 실행 실패 1. 출력은 사람이 읽는 텍스트 — 플러그인이 그대로 보여준다.
   - **사용법 오류(2)**: 알 수 없는 명령·옵션(오타 `--sytem` 포함), 값이 빠진 옵션. 인자를 아예 안 주면
-    사용법만 보여주고 0.
+    사용법만 보여주고 0. `config` 가 표준입력을 못 읽는데 `--yes` 도 없으면(아래) 역시 2.
   - **실행 실패(1)**: `launchctl load`·`systemctl enable/restart` 실패, `config`/`uninstall` 대상 미설치.
     실패한 명령줄과 그 출력을 그대로 찍는다 — daemon 이 안 도는데 성공으로 끝나는 일이 없어야 한다.
+
+## `config` — 대화형 설정
+
+`config` 는 서버에서 daemon 만 따로 돌릴 때(플러그인·`data.json` 없음) "AI 문구를 쓸지, 어떤 도구로,
+디바운스는 몇 ms 로" 같은 걸 물어볼 데가 없다는 문제(플러그인이 없으면 설정할 화면 자체가 없다)를
+푼다. 기본은 **대화형**이다.
+
+```
+$ gitvault-live config ~/.claude/skills
+
+현재 설정을 읽었습니다 (daemon env 기준)
+
+AI 커밋 문구를 쓸까요? (y/n) [현재: 예]:
+사용할 AI 도구 [현재: claude] (감지됨: claude, gemini, ollama):
+커밋 묶는 간격(ms) [현재: 3000]: 5000
+원격 저장소 URL [현재: https://github.com/o/r.git]:
+
+바뀐 항목:
+  DEBOUNCE_MS 3000 → 5000
+
+적용할까요? (y/n): y
+✓ 설정 반영 후 재시작 완료
+```
+
+- **"현재값"의 기준은 daemon 이 실제로 쓰는 env**(설치된 plist/EnvironmentFile)다 — 거기 없는 항목만
+  vault 의 `data.json` 으로 보충한다(플러그인이 있는 데스크톱에서는 대개 둘이 같다).
+- 질문 순서: AI on/off → (켜졌으면) 백엔드 선택(이 기기 PATH 에서 감지된 목록을 함께 보여줌) →
+  (그 백엔드가 모델명이 필요하거나 직접 입력이면) 모델명/명령 → 디바운스 → 원격 URL →
+  (기존 값이 없을 때만) 기기 식별자.
+- **Enter 는 모든 값 질문에서 현재값을 그대로 유지**한다. **토큰은 절대 묻지 않고 daemon env 로도
+  절대 안 나간다** — `data.json` 의 평문 토큰이 새는 경로를 하나도 늘리지 않는다는 이 프로젝트의
+  제1원칙(위 "설정 도출" 참고)은 대화형이라고 예외가 아니다.
+- 바뀐 항목만 요약해 보여주고 확인을 받는다. **아무것도 안 바뀌었으면 그 사실만 알리고 서비스를
+  재시작하지 않는다.** 확인에서 거절하면 아무것도 바꾸지 않는다.
+- **`--yes`**: 질문 없이 예전 동작 그대로 — `data.json` 을 다시 읽어 그대로 적용하고 재시작한다.
+  플러그인의 버튼·커맨드 팔레트·설치 스크립트는 전부 이 플래그를 붙여 부른다(자동화 경로에 사람이
+  답할 수 없다).
+- **표준입력을 읽을 수 없으면**(닫힘, 또는 TTY 도 파이프도 아님 — 예: cron, `stdio: 'ignore'` 로 띄운
+  자식) 첫 질문을 던지기 전에 `--yes` 안내를 찍고 종료코드 2 로 즉시 끝난다. **절대 블로킹하지
+  않는다** — 아무도 답할 수 없는 상황에서 영원히 멈추는 것이 이 기능이 가장 피해야 하는 실패 방식이다.
+  대화 도중 표준입력이 끊겨도(EOF) 무한히 재질문하지 않고 같은 방식으로 안전하게 종료한다.
+- 구현: `daemon/src/prompt.ts`(질문 정의·기본값·검증·변경 요약 — 순수 함수, I/O 없음),
+  `daemon/src/cli.ts`(readline 연결). 플러그인 설정 화면의 터미널(`plugin/src/ui/DaemonTerminal.ts`)은
+  실행 중인 자식의 stdin 에 입력창의 답을 그대로 흘려보내 이 대화형 질문에 응답할 수 있다.
 
 `status` 출력 예:
 
@@ -110,13 +154,18 @@ data.json 이 없으면(플러그인 미설치 vault) 인자로 받은 값만 �
 - 커맨드 팔레트에 4개: `daemon 설치`, `daemon 설정 동기화`, `daemon 상태`, `daemon 제거`.
 - 버튼·커맨드 모두 **번들된 `cli.js` 를 실행**하고 출력을 모달로 보여준다.
 - 플러그인 설정(AI 등)을 바꾼 뒤 `설정 동기화` 를 부르면 daemon 에 반영된다.
+- `config` 가 기본으로 대화형이 된 뒤에도 이 버튼·커맨드는 **`--yes` 를 붙여** 예전처럼 질문 없이
+  바로 적용한다(자동화 경로에는 답할 사람이 없다). 설정 화면의 터미널(`DaemonTerminal.ts`)에 직접
+  `config` 를 입력할 때만 대화형이 되고, 이때는 실행 중인 자식의 stdin 에 입력창의 답을 그대로
+  흘려보내 질문에 응답할 수 있다.
 
 ## 구조
 
 | 파일 | 역할 |
 |------|------|
 | `shared/install/` | 경로 규칙, plist·systemd 유닛 생성, 인스턴스 조회, env 도출 — 순수 로직 |
-| `daemon/src/cli.ts` | 순수 모듈 — `parseArgs`/`run`(인자 파싱 → shared 호출 → 출력). 테스트가 이 파일을 직접 import 한다 |
+| `daemon/src/cli.ts` | 순수 모듈 — `parseArgs`/`run`(인자 파싱 → shared 호출 → 출력, `config` 대화형 readline 연결 포함). 테스트가 이 파일을 직접 import 한다 |
+| `daemon/src/prompt.ts` | `config` 대화형 질문 정의·기본값 처리·검증·변경 요약 — 순수 함수만(I/O 없음), `cli.ts` 가 readline 결과를 여기에 넣어 위임한다 |
 | `daemon/src/cli-bin.ts` | 실행 진입점. `run` 을 호출하고 `process.exit` 만 한다 — 이 가드를 `cli.ts` 에 두면 esbuild 가 테스트 번들과 합칠 때 이 파일이 "메인 모듈"이 되어 테스트 도중 프로세스가 종료돼버린다 |
 | `plugin/cli.js` | `cli-bin.ts` 를 esbuild 로 번들(`daemon.js` 와 같은 방식) |
 | `plugin/src/sync/DaemonInstall.ts` | 얇아진다 — `cli.js` 실행 + 결과 전달만 |
@@ -168,6 +217,15 @@ data.json 이 없으면(플러그인 미설치 vault) 인자로 받은 값만 �
 - **모드 충돌**: user 설치가 있는 상태에서 `--system` 설치 → 이전 것이 정리되는지
 - **공유 파일 보호**: 인스턴스 2개 중 1개만 `uninstall` → `daemon.js` 가 남고 나머지 인스턴스가 계속 도는지.
   마지막 1개를 지우면 파일·빈 디렉터리까지 사라지는지
+- **대화형 `config`**: 질문 로직(Enter=현재값 유지, y/n 한/영 표기, 알 수 없는 백엔드 재질문, 변경 요약)은
+  `plugin/test/configPrompt.test.ts` 가 순수 함수 레벨로, 전체 흐름(env 기준 현재값 산출 → 질문 →
+  적용/거절 → 재시작 여부)은 `plugin/test/cliConfigInteractive.test.ts` 가 `readLine`/`canReadStdin`
+  주입으로 `run()` 레벨로 검증한다(실제 fd 0/서비스는 건드리지 않는다). `--yes` 는 이 두 함수가
+  아예 호출되지 않는지까지 확인해 "예전 동작 그대로"를 보장한다. 표준입력을 못 읽는 상황·대화 도중
+  EOF 두 경우 모두 블로킹 없이 즉시 종료(2)하는지도 여기서 검증한다.
+- **플러그인 터미널의 stdin 왕복**: `plugin/test/runCliStdin.test.ts` — 가짜 대화형 CLI(질문 출력 →
+  한 줄 읽기 → 반사)를 `runCli` 로 띄우고 `onChild` 로 받은 자식의 stdin 에 실제로 써서 응답이
+  돌아오는지 확인한다. 플러그인 설정 화면의 터미널이 대화형 명령을 몰 수 있다는 근거.
 - 실제 기동 검증은 수동 — 이 기기의 3개 인스턴스로 확인
 
 ## 하지 않는 것

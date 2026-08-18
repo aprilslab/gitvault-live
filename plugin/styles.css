@@ -177,6 +177,14 @@
   color: var(--text-warning);
   font-weight: 600;
 }
+.ogs-terminal-line.is-input {
+  color: var(--text-accent);
+  margin-left: 8px;
+}
+.ogs-terminal-line.is-input::before {
+  content: '> ';
+  color: var(--text-faint);
+}
 .ogs-terminal-placeholder {
   color: var(--text-faint);
   font-family: var(--font-interface);

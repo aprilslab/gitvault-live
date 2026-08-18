@@ -44,6 +44,14 @@ export function servicePathEnv(nodeProgram: string, home: string): string {
   return list.filter((p, i) => p && p !== '.' && list.indexOf(p) === i).join(':');
 }
 
+/** AI 설정 명시 지정 — `gitvault-live config` 대화형 프롬프트가 answers 를 그대로 넘길 때 쓴다. */
+export interface AiEnvOverride {
+  enabled: boolean;
+  backendId: string;
+  model: string;
+  customCommand: string;
+}
+
 export function deriveEnv(opts: {
   vaultPath: string;
   settings: VaultSettings;
@@ -51,6 +59,9 @@ export function deriveEnv(opts: {
   deviceId?: string;
   remote?: string;
   debounceMs?: number;
+  /** 지정하면 settings 의 aiCommitEnabled/aiBackend/aiModel/aiCustomCommand 를 완전히 대신한다
+   *  (deviceId/remote 와 같은 "인자가 data.json 보다 우선" 패턴 — 대화형 config 전용). */
+  ai?: AiEnvOverride;
 }): Record<string, string> {
   const { vaultPath, settings } = opts;
   const env: Record<string, string> = { VAULT_PATH: vaultPath };
@@ -63,13 +74,19 @@ export function deriveEnv(opts: {
 
   if (opts.debounceMs) env.DEBOUNCE_MS = String(opts.debounceMs);
 
-  const backend = (settings.aiBackend ?? '').trim();
-  if (settings.aiCommitEnabled && backend) {
+  const ai = opts.ai ?? {
+    enabled: !!settings.aiCommitEnabled,
+    backendId: (settings.aiBackend ?? '').trim(),
+    model: (settings.aiModel ?? '').trim(),
+    customCommand: (settings.aiCustomCommand ?? '').trim(),
+  };
+  const backend = ai.backendId.trim();
+  if (ai.enabled && backend) {
     env.AI_COMMIT = '1';
     env.AI_BACKEND = backend;
-    const model = (settings.aiModel ?? '').trim();
+    const model = ai.model.trim();
     if (model) env.AI_MODEL = model;
-    const custom = (settings.aiCustomCommand ?? '').trim();
+    const custom = ai.customCommand.trim();
     if (custom) env.AI_COMMAND = custom;
   }
 

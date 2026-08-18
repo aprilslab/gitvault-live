@@ -26,8 +26,10 @@ export interface DaemonConfig {
   ai?: AiCommitConfig;
 }
 
-const DEBOUNCE_DEFAULT = 3_000;
-const DEBOUNCE_MIN = 100;
+// export: gitvault-live config 대화형 프롬프트(prompt.ts)가 "현재 값" 기본치·검증 하한을 여기서
+// 그대로 재사용한다 — 같은 상수를 두 곳에 박아두면 언젠가 어긋난다(DRY).
+export const DEBOUNCE_DEFAULT = 3_000;
+export const DEBOUNCE_MIN = 100;
 
 function slug(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'device';

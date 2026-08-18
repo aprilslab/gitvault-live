@@ -4,11 +4,28 @@
  * 출력은 사람이 읽는 텍스트다 — 플러그인이 그대로 모달에 보여준다.
  */
 import { spawnSync } from 'child_process';
-import { existsSync } from 'fs';
+import { existsSync, fstatSync, readSync } from 'fs';
 import { homedir } from 'os';
 import { InstallMode, instanceName } from '../../shared/install/paths';
-import { Runner, formatStatusTable, listInstances } from '../../shared/install/inventory';
+import { Instance, Runner, formatStatusTable, listInstances } from '../../shared/install/inventory';
+import { readVaultSettings } from '../../shared/install/env';
 import { ManagerDeps, configure, install, uninstall } from '../../shared/install/manager';
+import { detectBackends } from '../../shared/ai/backends';
+import {
+  ConfigAnswers,
+  ConfigCurrent,
+  backendNeedsModel,
+  deriveCurrent,
+  isCustomBackend,
+  knownBackendIds,
+  parseBackendChoice,
+  parseConfirm,
+  parseDebounceMs,
+  parseDeviceId,
+  parseFreeText,
+  parseYesNo,
+  summarizeChanges,
+} from './prompt';
 
 const USAGE = `gitvault-live — Obsidian vault 를 git 으로 동기화하는 daemon 관리
 
@@ -16,7 +33,10 @@ const USAGE = `gitvault-live — Obsidian vault 를 git 으로 동기화하는 d
   gitvault-live install [<vault>] [--system]   설치 + 설정 + 기동
     [--remote <url>] [--device <id>] [--debounce <ms>]
                                                 data.json 없는 서버 설치용 — 인자가 data.json 보다 우선
-  gitvault-live config  [<vault>]              설정만 갱신하고 재시작
+  gitvault-live config  [<vault>] [--yes]      대화형으로 현재 설정을 확인·수정 후 재시작
+                                                (Enter 는 현재값 유지, 변경 없으면 재시작 안 함)
+                                                --yes 는 예전처럼 data.json 을 그대로 적용(질문 없음,
+                                                자동화·스크립트용). 표준입력을 못 읽으면 --yes 안내 후 종료(2)
   gitvault-live status  [<vault>] [--json]     설치 상태 (vault 생략 시 전체)
                                                 --json 은 기계가 읽는 JSON 출력(플러그인 UI 용)
   gitvault-live uninstall [<vault>] [--purge]  제거 + 잔여물 정리
@@ -31,6 +51,8 @@ export interface ParsedArgs {
   purge: boolean;
   follow: boolean;
   json: boolean;
+  /** `config` 전용 — 대화형 질문 없이 예전처럼 data.json 을 그대로 적용(자동화·스크립트용). */
+  yes: boolean;
   deviceId?: string;
   remote?: string;
   debounceMs?: number;
@@ -45,6 +67,7 @@ export function parseArgs(argv: string[], cwd: string): ParsedArgs {
   let purge = false;
   let follow = false;
   let json = false;
+  let yes = false;
   let deviceId: string | undefined;
   let remote: string | undefined;
   let debounceMs: number | undefined;
@@ -74,6 +97,8 @@ export function parseArgs(argv: string[], cwd: string): ParsedArgs {
       follow = true;
     } else if (a === '--json') {
       json = true;
+    } else if (a === '--yes') {
+      yes = true;
     } else if (a === '--remote') {
       remote = takeValue('--remote', i);
       i++;
@@ -102,6 +127,7 @@ export function parseArgs(argv: string[], cwd: string): ParsedArgs {
     purge,
     follow,
     json,
+    yes,
     deviceId,
     remote,
     debounceMs,
@@ -156,9 +182,222 @@ function resolveServiceUser(): string {
   return process.env.SUDO_USER || process.env.USER || process.env.LOGNAME || '';
 }
 
+/**
+ * 표준입력을 지금 안전하게(=영원히 안 끝나는 블로킹 없이) 읽을 수 있는지 판정한다.
+ *
+ * [CRITICAL] `config` 의 대화형 질문은 사람이 답할 때까지 블로킹 read 를 건다 — cron·스크립트·
+ * `stdio: 'ignore'` 로 뜬 자식처럼 **아무도 답을 줄 수 없는** 상황에서 그대로 블로킹하면 영원히
+ * 걸린다(이 기능이 제일 피해야 하는 실패 방식). TTY 면 사람이 붙어있다고 보고, 파이프면 반대편에
+ * 누군가 쓰고 있다고 본다(플러그인 터미널이 그 경우 — 입력창이 자식 stdin 에 직접 쓴다). 그 둘 다
+ * 아니면(닫힘·/dev/null 로 리다이렉트) 절대 블로킹하지 않고 `--yes` 안내로 즉시 빠진다.
+ */
+function defaultCanReadStdin(): boolean {
+  if (process.stdin.isTTY) return true;
+  try {
+    const st = fstatSync(0);
+    return st.isFIFO() || st.isSocket();
+  } catch {
+    return false; // 닫힌 fd(EBADF) 등 — 읽을 수 없다고 본다.
+  }
+}
+
+/**
+ * fd 0 을 동기로 한 줄씩 읽는 리더를 만든다. `readline` 모듈은 비동기라 `run()` 을 async 로 바꿔야
+ * 하는데, 그러면 기존 호출부(테스트·`cli-bin.ts`)가 전부 "동기 함수가 Promise 를 반환"하는 깨진
+ * 계약을 보게 된다 — `run()` 의 동기 계약을 지키기 위해 `fs.readSync` 로 직접 구현한다
+ * (`readline-sync` 류 패키지와 같은 기법). 한 번에 큰 덩어리를 읽고 남은 바이트는 다음 줄을 위해
+ * 버퍼에 보관한다(그러지 않으면 한 번의 read 로 다음 질문 답까지 먼저 읽어와 순서가 어긋난다 —
+ * 실제로는 남겨뒀다 다음 호출에서 먼저 소비하므로 안전하다).
+ */
+function createDefaultReadLine(): () => string | null {
+  let leftover = '';
+  let eof = false;
+  const stripCR = (s: string): string => (s.endsWith('\r') ? s.slice(0, -1) : s);
+
+  return function readLine(): string | null {
+    for (;;) {
+      const nl = leftover.indexOf('\n');
+      if (nl >= 0) {
+        const line = leftover.slice(0, nl);
+        leftover = leftover.slice(nl + 1);
+        return stripCR(line);
+      }
+      if (eof) {
+        if (leftover.length > 0) {
+          const line = leftover;
+          leftover = '';
+          return stripCR(line);
+        }
+        return null; // 더 올 데이터가 없다 — 진짜 EOF.
+      }
+      const buf = Buffer.alloc(4096);
+      let n: number;
+      try {
+        n = readSync(0, buf, 0, buf.length, null);
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        if (code === 'EAGAIN') continue; // 논블로킹 fd 에 아직 데이터 없음 — 재시도.
+        eof = true; // EOF 나 그 외 읽기 오류 — 더 못 읽는다고 본다.
+        continue;
+      }
+      if (n === 0) {
+        eof = true;
+        continue;
+      }
+      leftover += buf.toString('utf8', 0, n);
+    }
+  };
+}
+
+/** stdin 이 중간에 끊겼음을 나타내는 내부 신호 — `ask()` 가 던지고 대화형 루프가 잡아 안전 종료한다. */
+class StdinEnded extends Error {}
+
+interface ConfigIo {
+  out: (s: string) => void;
+  readLine: () => string | null;
+}
+
+/**
+ * `gitvault-live config` 대화형 흐름. 질문 순서·기본값 처리·검증은 전부 `prompt.ts` 의 순수 함수에
+ * 위임하고, 여기서는 readLine ↔ 함수 연결만 한다.
+ *
+ * 순서: AI on/off → (켜졌으면) 백엔드 선택 → (그 백엔드가 필요로 하면) 모델/직접입력 명령 → 디바운스
+ * → 원격 URL → (기존 값이 없을 때만) 기기 식별자. 매 질문에서 Enter 는 현재값 유지.
+ */
+function runInteractiveConfig(o: { deps: ManagerDeps; vaultPath: string; io: ConfigIo }): number {
+  const { deps, vaultPath, io } = o;
+  const name = instanceName(vaultPath);
+  const found = listInstances(deps).find((i: Instance) => i.name === name);
+  if (!found) {
+    io.out(`설치된 daemon 이 없습니다: ${name} — 먼저 install 하세요`);
+    return 1;
+  }
+
+  const settings = readVaultSettings(vaultPath);
+  const current: ConfigCurrent = deriveCurrent(found.env, settings);
+
+  io.out('현재 설정을 읽었습니다 (daemon env 기준)');
+  io.out('');
+
+  const ask = (question: string): string => {
+    io.out(question);
+    const line = io.readLine();
+    if (line === null) throw new StdinEnded();
+    return line;
+  };
+
+  try {
+    let aiEnabled = current.aiEnabled;
+    for (;;) {
+      const r = parseYesNo(ask(`AI 커밋 문구를 쓸까요? (y/n) [현재: ${current.aiEnabled ? '예' : '아니오'}]:`), current.aiEnabled);
+      if (r.ok) {
+        aiEnabled = r.value as boolean;
+        break;
+      }
+      io.out(r.error ?? '');
+    }
+
+    let aiBackend = '';
+    let aiModel = '';
+    let aiCommand = '';
+    if (aiEnabled) {
+      const known = knownBackendIds();
+      const detected = detectBackends(process.env.PATH ?? '', process.platform === 'win32');
+      for (;;) {
+        const label = `사용할 AI 도구 [현재: ${current.aiBackend || '없음'}] (감지됨: ${detected.length ? detected.join(', ') : '없음'}):`;
+        const r = parseBackendChoice(ask(label), current.aiBackend, known);
+        if (r.ok) {
+          aiBackend = r.value as string;
+          break;
+        }
+        io.out(r.error ?? '');
+      }
+
+      if (isCustomBackend(aiBackend)) {
+        aiCommand = parseFreeText(ask(`직접 입력 명령 [현재: ${current.aiCommand || '없음'}]:`), current.aiCommand)
+          .value as string;
+      } else if (backendNeedsModel(aiBackend)) {
+        aiModel = parseFreeText(ask(`모델명 [현재: ${current.aiModel || '없음'}]:`), current.aiModel).value as string;
+      }
+    }
+
+    let debounceMs = current.debounceMs;
+    for (;;) {
+      const r = parseDebounceMs(ask(`커밋 묶는 간격(ms) [현재: ${current.debounceMs}]:`), current.debounceMs);
+      if (r.ok) {
+        debounceMs = r.value as number;
+        break;
+      }
+      io.out(r.error ?? '');
+    }
+
+    const remote = parseFreeText(ask(`원격 저장소 URL [현재: ${current.remote || '없음'}]:`), current.remote)
+      .value as string;
+
+    let deviceId = current.deviceId;
+    if (!current.deviceId) {
+      deviceId = parseDeviceId(ask('기기 식별자 [현재: 없음 — 비워두면 자동 생성]:')).value as string;
+    }
+
+    const answers: ConfigAnswers = { aiEnabled, aiBackend, aiModel, aiCommand, debounceMs, remote, deviceId };
+    const changes = summarizeChanges(current, answers);
+
+    io.out('');
+    if (changes.length === 0) {
+      io.out('바뀐 항목이 없습니다 — 재시작하지 않습니다.');
+      return 0;
+    }
+
+    io.out('바뀐 항목:');
+    for (const c of changes) io.out(`  ${c.envKey} ${c.from} → ${c.to}`);
+    io.out('');
+
+    let confirmed = false;
+    for (;;) {
+      const r = parseConfirm(ask('적용할까요? (y/n):'));
+      if (r.ok) {
+        confirmed = r.value as boolean;
+        break;
+      }
+      io.out(r.error ?? '');
+    }
+    if (!confirmed) {
+      io.out('취소했습니다 — 아무것도 바꾸지 않았습니다.');
+      return 0;
+    }
+
+    const res = install({
+      deps,
+      vaultPath,
+      mode: found.mode,
+      deviceId: deviceId || undefined,
+      remote: remote || undefined,
+      debounceMs,
+      ai: { enabled: aiEnabled, backendId: aiBackend, model: aiModel, customCommand: aiCommand },
+    });
+    io.out(res.log.join('\n'));
+    if (res.ok) io.out('✓ 설정 반영 후 재시작 완료');
+    return res.ok ? 0 : 1;
+  } catch (e) {
+    if (e instanceof StdinEnded) {
+      io.out('표준입력이 끝났습니다 — 설정을 적용하지 않고 종료합니다.');
+      return 2;
+    }
+    throw e;
+  }
+}
+
 export function run(
   argv: string[],
-  io: { cwd: string; out: (s: string) => void; deps?: Partial<ManagerDeps> },
+  io: {
+    cwd: string;
+    out: (s: string) => void;
+    deps?: Partial<ManagerDeps>;
+    /** 테스트 전용 주입 — 없으면 실제 fd 0 을 읽는다. */
+    readLine?: () => string | null;
+    /** 테스트 전용 주입 — 없으면 TTY/파이프 여부로 실제 판정한다. */
+    canReadStdin?: () => boolean;
+  },
 ): number {
   const args = parseArgs(argv, io.cwd);
   if (args.error) {
@@ -225,6 +464,19 @@ export function run(
     if (!deps.daemonSrc || !existsSync(deps.daemonSrc)) {
       io.out('daemon.js 원본을 찾을 수 없습니다 (GITVAULT_DAEMON_SRC 확인)');
       return 1;
+    }
+
+    // `config` 는 --yes 가 없으면 대화형이다 — 나머지(install/`config --yes`)는 기존 동기 경로 그대로.
+    if (args.command === 'config' && !args.yes) {
+      const canReadStdin = io.canReadStdin ?? defaultCanReadStdin;
+      if (!canReadStdin()) {
+        io.out(
+          `대화형 설정을 위한 표준입력을 읽을 수 없습니다 — cron·스크립트 등 자동화에서는 --yes 를 쓰세요.\n\n${USAGE}`,
+        );
+        return 2;
+      }
+      const readLine = io.readLine ?? createDefaultReadLine();
+      return runInteractiveConfig({ deps, vaultPath: args.vaultPath, io: { out: io.out, readLine } });
     }
 
     const res =

@@ -1,7 +1,7 @@
 import { ButtonComponent, Setting } from 'obsidian';
 import { homedir } from 'os';
 import type GitSyncPlugin from '../main';
-import { daemonStateForVault, killCliProcess, type DaemonVaultState } from '../sync/DaemonInstall';
+import { daemonStateForVault, killCliProcess, writeToChildStdin, type DaemonVaultState } from '../sync/DaemonInstall';
 import { DaemonTerminalSession, type TerminalLine } from './DaemonTerminalSession';
 import { tokenizeCommandLine, canonicalArgv, parseArgs } from './terminalInput';
 import { parseAnsi } from './ansi';
@@ -39,7 +39,9 @@ export function mountDaemonTerminal(containerEl: HTMLElement, plugin: GitSyncPlu
     })
     .addButton((b) => {
       configBtn = b.setButtonText('설정 다시 적용');
-      b.onClick(() => void execute(['config']));
+      // --yes: 이 버튼은 "플러그인 설정을 그대로 반영"이 계약이다 — config 가 기본으로 대화형이 된
+      // 뒤에도 버튼 클릭은 질문 없이 곧장 적용해야 한다(대화형은 터미널에 직접 타이핑할 때만).
+      b.onClick(() => void execute(['config', '--yes']));
     })
     .addButton((b) => {
       removeBtn = b.setButtonText('제거').setWarning();
@@ -127,13 +129,20 @@ export function mountDaemonTerminal(containerEl: HTMLElement, plugin: GitSyncPlu
     if (session.busy && session.startedAt !== null) {
       const elapsedMs = Date.now() - session.startedAt;
       const frame = SPINNER[Math.floor(elapsedMs / 120) % SPINNER.length];
-      runStatusEl.setText(`${frame} 실행 중… ${(elapsedMs / 1000).toFixed(1)}초`);
+      // "입력 가능" 안내 — 실행 중인 명령이 대화형 질문(예: config)을 기다리고 있을 수 있다.
+      // 자식이 실제로 stdin 을 읽는 중인지는 부모가 알 수 없으니 단정하지 않고 "가능"만 알린다.
+      runStatusEl.setText(`${frame} 실행 중… ${(elapsedMs / 1000).toFixed(1)}초 · 입력 가능(질문이 있으면 아래에 답하세요)`);
       runStatusEl.show();
     } else {
       runStatusEl.setText('');
       runStatusEl.hide();
     }
-    inputEl.disabled = session.busy;
+    // 입력창은 실행 중에도 잠그지 않는다 — 대화형 config 질문에 답할 유일한 통로다. 새 명령을
+    // 동시에 시작하는 것만 막으면 되므로(동시 실행 방지) [실행] 버튼만 잠근다.
+    inputEl.disabled = false;
+    inputEl.placeholder = session.busy
+      ? '실행 중인 명령에 보낼 답을 입력하고 Enter'
+      : 'gitvault-live 명령 입력 — install · config · status · uninstall · logs';
     runBtn.toggleAttribute('disabled', session.busy);
     cancelBtn.toggleAttribute('disabled', !session.busy);
   }
@@ -265,10 +274,26 @@ export function mountDaemonTerminal(containerEl: HTMLElement, plugin: GitSyncPlu
     session.notify();
   }
 
+  /**
+   * 실행 중(session.busy)일 때 Enter 는 새 명령이 아니라 **떠 있는 자식의 stdin 으로 보낼 답**이다
+   * (예: `config` 의 "AI 커밋 문구를 쓸까요?"). 진짜 터미널처럼 타이핑한 줄을 먼저 화면에 에코하고,
+   * 자식에 보낸다 — 자식이 그 답을 다시 stdout 으로 반사해줄 거라는 보장이 없으므로(질문 뒤 프롬프트만
+   * 찍고 답 자체는 안 찍는 CLI 가 흔하다) 에코를 자식에게 맡기면 사용자가 자기가 뭘 쳤는지 못 본다.
+   */
   function submit(): void {
-    if (session.busy) return;
     const raw = inputEl.value;
     inputEl.value = '';
+
+    if (session.busy) {
+      if (raw.length === 0) return; // 빈 줄 Enter — 실행 중엔 조용히 무시(실수로 빈 줄 보내지 않게).
+      session.push({ text: raw, kind: 'input' });
+      if (!session.child || !writeToChildStdin(session.child, raw)) {
+        session.push({ text: '(입력을 보낼 수 없습니다 — 프로세스가 이미 끝났을 수 있습니다)', kind: 'fail' });
+      }
+      session.notify();
+      return;
+    }
+
     const tok = tokenizeCommandLine(raw);
     if (!tok.ok) {
       session.push({ text: `$ ${raw}`, kind: 'cmd' });
