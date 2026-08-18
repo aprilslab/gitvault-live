@@ -229,8 +229,20 @@ export class GitSyncSettingTab extends PluginSettingTab {
         }),
       );
 
-    const statusRow = new Setting(containerEl).setName('daemon 상태').setDesc('조회 중…');
-    void this.plugin.runDaemonCommand(['status']).then((out) => statusRow.setDesc(out || '조회 실패'));
+    // [중요] 설정 화면 진입만으로 CLI 자식 프로세스를 띄우지 않는다. display() 는 버튼 클릭·탭 전환마다
+    // 다시 불리므로, 여기서 자동 조회를 걸면 화면을 여닫을 때마다 프로세스가 생긴다(멈춤 회귀 있었음).
+    // 조회는 사용자가 명시적으로 누를 때만.
+    const statusRow = new Setting(containerEl)
+      .setName('daemon 상태')
+      .setDesc('아래 버튼으로 조회합니다.')
+      .addButton((b) =>
+        b.setButtonText('상태 보기').onClick(async () => {
+          b.setDisabled(true).setButtonText('조회 중…');
+          const out = await this.plugin.runDaemonCommand(['status'], { silent: true });
+          statusRow.setDesc(out || '조회 실패');
+          b.setDisabled(false).setButtonText('상태 보기');
+        }),
+      );
 
     new Setting(containerEl).setName('표시 · 협업').setHeading();
 

@@ -42,6 +42,8 @@ export default class GitSyncPlugin extends Plugin {
   private publishing = false;
   /** AI 커밋 문구 서비스 — 캐시를 살리려 세션 내내 같은 인스턴스를 쓴다(설정 변경 시 reset). */
   commitMessageService?: CommitMessageService;
+  /** CLI 동시 실행 방지 — 자식 프로세스가 쌓이는 것을 막는다. */
+  private daemonCommandRunning = false;
   /** 종료 정리 1회 보장 — 앱 종료 시 `quit` 과 `onunload` 가 모두 불릴 수 있다. */
   private shutdownDone = false;
   private applyChain: Promise<void> = Promise.resolve();
@@ -325,16 +327,30 @@ export default class GitSyncPlugin extends Plugin {
   }
 
   /** CLI 를 실행하고 결과를 토스트로 보여준다. 설정 화면 버튼과 커맨드가 함께 쓴다. */
-  async runDaemonCommand(args: string[]): Promise<string> {
+  async runDaemonCommand(args: string[], opts: { silent?: boolean } = {}): Promise<string> {
     const base = this.getBasePath();
     if (!base) {
       this.toast('데스크톱 전용 기능입니다.');
       return '';
     }
-    const target = args[0] === 'status' ? args : [...args, base];
-    const res = await runCli(target, { pluginDir: dirname(this.daemonSrcPath(base)) });
-    this.toast(res.output || (res.ok ? '완료' : '실패'));
-    return res.output;
+    // 동시 실행 방지 — 버튼 연타·화면 재렌더로 자식 프로세스가 쌓이면 앱이 느려진다.
+    if (this.daemonCommandRunning) return '';
+    this.daemonCommandRunning = true;
+    const started = Date.now();
+    console.log('[gitvault-live] CLI 시작:', args.join(' '));
+    try {
+      const target = args[0] === 'status' ? args : [...args, base];
+      const res = await runCli(target, { pluginDir: dirname(this.daemonSrcPath(base)) });
+      console.log(`[gitvault-live] CLI 종료(${Date.now() - started}ms, ok=${res.ok})`);
+      if (!opts.silent) this.toast(res.output || (res.ok ? '완료' : '실패'));
+      return res.output;
+    } catch (e) {
+      console.error('[gitvault-live] CLI 예외:', e);
+      if (!opts.silent) this.toast(`실패: ${firstLine(e)}`);
+      return '';
+    } finally {
+      this.daemonCommandRunning = false;
+    }
   }
 
   /**
