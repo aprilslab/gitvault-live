@@ -1,4 +1,5 @@
 import { exec, execFile, spawn } from 'child_process';
+import type { ChildProcess } from 'child_process';
 import { promisify } from 'util';
 import { existsSync } from 'fs';
 import { join } from 'path';
@@ -109,10 +110,21 @@ export function daemonStateForVault(jsonOutput: string, vaultPath: string): Daem
  * 그러면 "진행 상황이 안 보인다"는 문제가 그대로 남는다 — 이게 이 기능의 핵심이라 줄마다 바로
  * 내보내야 한다. 그래도 반환값에는 전체 출력을 모아 돌려줘 기존 호출부(토스트만 쓰는 곳)는
  * 그대로 동작한다.
+ *
+ * stdout/stderr 는 각자 개행 버퍼(carry)를 따로 갖는다 — 하나로 합치면 두 스트림의 마지막(개행
+ * 없는) 조각이 서로 뒤섞일 수 있다. onLine 의 두 번째 인자로 어느 스트림인지 알려줘 UI 가 stderr
+ * 를 시각적으로 구분할 수 있게 한다(기존 콜백 `(line) => …` 도 인자 하나만 받으면 그대로 호환된다).
+ *
+ * onChild 는 실제 자식 프로세스 핸들을 호출부에 넘긴다 — 터미널 UI 의 [중단] 버튼이 이걸로
+ * killCliProcess() 를 불러 실행 중인 명령을 죽인다.
  */
 export async function runCli(
   args: string[],
-  opts: { pluginDir: string; onLine?: (line: string) => void },
+  opts: {
+    pluginDir: string;
+    onLine?: (line: string, stream: 'stdout' | 'stderr') => void;
+    onChild?: (child: ChildProcess) => void;
+  },
 ): Promise<{ ok: boolean; output: string; code: number | null }> {
   const cli = join(opts.pluginDir, 'cli.js');
   if (!existsSync(cli)) {
@@ -122,29 +134,31 @@ export async function runCli(
 
   return new Promise((resolve) => {
     const lines: string[] = [];
-    let carry = ''; // 아직 개행이 안 온 마지막 조각 — 다음 chunk 와 이어붙인다.
+    const carry: Record<'stdout' | 'stderr', string> = { stdout: '', stderr: '' };
 
-    const feed = (chunk: Buffer): void => {
-      carry += chunk.toString('utf8');
-      const parts = carry.split('\n');
-      carry = parts.pop() ?? '';
+    const feed = (stream: 'stdout' | 'stderr') => (chunk: Buffer): void => {
+      carry[stream] += chunk.toString('utf8');
+      const parts = carry[stream].split('\n');
+      carry[stream] = parts.pop() ?? '';
       for (const line of parts) {
         lines.push(line);
-        opts.onLine?.(line);
+        opts.onLine?.(line, stream);
       }
     };
 
     const finish = (ok: boolean, code: number | null): void => {
-      if (carry) {
-        // 마지막 줄에 개행이 없어도(프로세스가 flush 없이 종료) 버리지 않는다.
-        lines.push(carry);
-        opts.onLine?.(carry);
-        carry = '';
+      // 마지막 줄에 개행이 없어도(프로세스가 flush 없이 종료) 버리지 않는다.
+      for (const stream of ['stdout', 'stderr'] as const) {
+        if (carry[stream]) {
+          lines.push(carry[stream]);
+          opts.onLine?.(carry[stream], stream);
+          carry[stream] = '';
+        }
       }
       resolve({ ok, output: lines.join('\n').trim(), code });
     };
 
-    let child: ReturnType<typeof spawn>;
+    let child: ChildProcess;
     try {
       child = spawn(node.program, [cli, ...args], {
         timeout: 120_000,
@@ -155,12 +169,60 @@ export async function runCli(
       return;
     }
 
-    child.stdout?.on('data', feed);
-    child.stderr?.on('data', feed);
+    opts.onChild?.(child);
+    child.stdout?.on('data', feed('stdout'));
+    child.stderr?.on('data', feed('stderr'));
     // spawn 자체 실패(실행파일 없음 등) — 'close' 가 안 오므로 여기서 마무리한다.
     child.on('error', () => finish(false, null));
     child.on('close', (code) => finish(code === 0, code));
   });
+}
+
+/** [중단] 버튼이 부르는 종료 헬퍼. SIGTERM 으로 얌전히 요청하고, 안 죽으면 잠시 후 SIGKILL 로 확정한다. */
+const KILL_ESCALATE_MS = 2_000;
+export function killCliProcess(child: ChildProcess): void {
+  if (child.exitCode !== null || child.killed) return;
+  child.kill('SIGTERM');
+  setTimeout(() => {
+    if (child.exitCode === null && !child.killed) child.kill('SIGKILL');
+  }, KILL_ESCALATE_MS);
+}
+
+/**
+ * "동등성" 요구사항용: 실제로 spawn 하는 argv(node 바이너리 + cli.js 경로 + 인자)와 cwd 를 그대로
+ * 노출한다. 화면에 표시하는 문자열을 따로 조립하면 "복사해서 터미널에 그대로 돌려볼 수 있다"는
+ * 말이 거짓이 될 수 있어, runCli 가 실제로 spawn 하는 것과 같은 재료(node.program, cli 경로)에서
+ * 파생시킨다. PATH 에 `gitvault-live` wrapper 가 있으면(install.sh 로 별도 설치된 경우) 그 형태도
+ * 함께 알려줘 UI 가 더 짧고 익숙한 명령을 우선 보여줄 수 있게 한다.
+ */
+export interface InvocationInfo {
+  cwd: string;
+  /** 실제로 실행하는 것과 100% 동일한 argv: [node 바이너리, cli.js 경로, ...args]. */
+  argv: string[];
+  /** PATH 위 gitvault-live wrapper 로 대체 가능한 형태(있을 때만). */
+  wrapper?: string[];
+}
+
+export async function describeInvocation(
+  args: string[],
+  opts: { pluginDir: string; cwd: string },
+): Promise<InvocationInfo> {
+  const cli = join(opts.pluginDir, 'cli.js');
+  const node = await resolveNode();
+  const argv = [node.program, cli, ...args];
+  const wrapperPath = await findOnPath('gitvault-live');
+  return { cwd: opts.cwd, argv, wrapper: wrapperPath ? [wrapperPath, ...args] : undefined };
+}
+
+/** PATH 에서 실행파일을 찾는다(없으면 null — 실패를 조용히 흡수). */
+async function findOnPath(bin: string): Promise<string | null> {
+  try {
+    const { stdout } = await pExecFile('bash', ['-c', `command -v ${shq(bin)}`], { timeout: 5_000 });
+    const p = stdout.trim();
+    return p || null;
+  } catch {
+    return null;
+  }
 }
 
 /**

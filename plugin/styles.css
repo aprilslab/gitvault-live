@@ -107,7 +107,7 @@
   font-style: italic;
 }
 
-/* 로컬 daemon 섹션 — 이 vault 상태 행 + 실행 기록 로그박스 */
+/* 로컬 daemon 섹션 — 이 vault 상태 행 */
 .ogs-daemon-status-text {
   font-size: var(--font-ui-small);
 }
@@ -126,39 +126,138 @@
   margin-top: 2px;
 }
 
-.ogs-daemon-log {
-  max-height: 200px;
-  overflow-y: auto;
-  overflow-x: auto;
-  background: var(--background-secondary);
+/* daemon 터미널 — gitvault-live 명령만 실행되는 진짜 터미널(scrollback·ANSI 색·입력창·중단). */
+.ogs-terminal {
+  margin-top: 6px;
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--radius-s);
+  background: var(--background-secondary);
+  overflow: hidden;
+}
+.ogs-terminal-log {
+  max-height: 260px;
+  overflow-y: auto;
+  overflow-x: auto;
   padding: 8px 10px;
-  margin-top: 6px;
   font-family: var(--font-monospace, monospace);
   font-size: var(--font-ui-smaller);
+  user-select: text;
+  cursor: text;
 }
-.ogs-daemon-log-line {
+.ogs-terminal-line {
   white-space: pre-wrap;
   word-break: break-word;
-  color: var(--text-muted);
   line-height: var(--line-height-normal);
+  color: var(--text-muted);
 }
-.ogs-daemon-log-line.is-cmd {
+.ogs-terminal-line.is-cmd {
   color: var(--text-normal);
   font-weight: 600;
-  margin-bottom: 4px;
+  margin-top: 6px;
 }
-.ogs-daemon-log-line.is-ok {
-  color: var(--text-accent);
+.ogs-terminal-line.is-info {
+  color: var(--text-faint);
+  font-style: italic;
 }
-.ogs-daemon-log-line.is-fail {
+.ogs-terminal-line.is-stderr {
   color: var(--text-error);
+  border-left: 2px solid var(--text-error);
+  padding-left: 6px;
+  margin-left: -8px;
 }
-.ogs-daemon-log-placeholder {
+.ogs-terminal-line.is-ok {
+  color: var(--text-accent);
+  font-weight: 600;
+}
+.ogs-terminal-line.is-fail {
+  color: var(--text-error);
+  font-weight: 600;
+}
+.ogs-terminal-line.is-cancelled {
+  color: var(--text-warning);
+  font-weight: 600;
+}
+.ogs-terminal-placeholder {
   color: var(--text-faint);
   font-family: var(--font-interface);
   font-size: var(--font-ui-smaller);
+}
+.ogs-terminal-run-status {
+  padding: 2px 10px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  border-top: 1px solid var(--background-modifier-border);
+  min-height: 1.4em;
+}
+.ogs-terminal-input-row {
+  display: flex;
+  gap: 6px;
+  padding: 6px 8px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+.ogs-terminal-input {
+  flex: 1;
+  font-family: var(--font-monospace, monospace);
+  font-size: var(--font-ui-smaller);
+}
+
+/* ANSI 전경색 팔레트 — 터미널 색 표현은 Obsidian 테마 토큰이 없어 자체 변수로 정의한다.
+   다크(기본)와 라이트(body.theme-light) 두 벌을 둬 어느 테마에서도 배경(--background-secondary)
+   위에서 읽히게 한다. */
+:root {
+  --ogs-ansi-black: #6b7280;
+  --ogs-ansi-red: #e06c75;
+  --ogs-ansi-green: #98c379;
+  --ogs-ansi-yellow: #e5c07b;
+  --ogs-ansi-blue: #61afef;
+  --ogs-ansi-magenta: #c678dd;
+  --ogs-ansi-cyan: #56b6c2;
+  --ogs-ansi-white: #d0d0d0;
+  --ogs-ansi-bright-black: #9aa0a6;
+  --ogs-ansi-bright-red: #f0708a;
+  --ogs-ansi-bright-green: #a8e08f;
+  --ogs-ansi-bright-yellow: #f0d090;
+  --ogs-ansi-bright-blue: #7fc0ff;
+  --ogs-ansi-bright-magenta: #d9a0ef;
+  --ogs-ansi-bright-cyan: #7fd6e0;
+  --ogs-ansi-bright-white: #ffffff;
+}
+body.theme-light {
+  --ogs-ansi-black: #4b5563;
+  --ogs-ansi-red: #c0392b;
+  --ogs-ansi-green: #2e7d32;
+  --ogs-ansi-yellow: #a56b00;
+  --ogs-ansi-blue: #1a5fb4;
+  --ogs-ansi-magenta: #8e44ad;
+  --ogs-ansi-cyan: #0e7c86;
+  --ogs-ansi-white: #333333;
+  --ogs-ansi-bright-black: #6b7280;
+  --ogs-ansi-bright-red: #d6543f;
+  --ogs-ansi-bright-green: #3f9142;
+  --ogs-ansi-bright-yellow: #b9820a;
+  --ogs-ansi-bright-blue: #2f6fcf;
+  --ogs-ansi-bright-magenta: #a15cc4;
+  --ogs-ansi-bright-cyan: #1394a0;
+  --ogs-ansi-bright-white: #111111;
+}
+.ogs-ansi-fg-black { color: var(--ogs-ansi-black); }
+.ogs-ansi-fg-red { color: var(--ogs-ansi-red); }
+.ogs-ansi-fg-green { color: var(--ogs-ansi-green); }
+.ogs-ansi-fg-yellow { color: var(--ogs-ansi-yellow); }
+.ogs-ansi-fg-blue { color: var(--ogs-ansi-blue); }
+.ogs-ansi-fg-magenta { color: var(--ogs-ansi-magenta); }
+.ogs-ansi-fg-cyan { color: var(--ogs-ansi-cyan); }
+.ogs-ansi-fg-white { color: var(--ogs-ansi-white); }
+.ogs-ansi-fg-bright-black { color: var(--ogs-ansi-bright-black); }
+.ogs-ansi-fg-bright-red { color: var(--ogs-ansi-bright-red); }
+.ogs-ansi-fg-bright-green { color: var(--ogs-ansi-bright-green); }
+.ogs-ansi-fg-bright-yellow { color: var(--ogs-ansi-bright-yellow); }
+.ogs-ansi-fg-bright-blue { color: var(--ogs-ansi-bright-blue); }
+.ogs-ansi-fg-bright-magenta { color: var(--ogs-ansi-bright-magenta); }
+.ogs-ansi-fg-bright-cyan { color: var(--ogs-ansi-bright-cyan); }
+.ogs-ansi-fg-bright-white { color: var(--ogs-ansi-bright-white); }
+.ogs-ansi-bold {
+  font-weight: 700;
 }
 
 /* 라인 blame 거터 — muted·우측정렬·작은 글꼴, 본문과 시각적 분리 */

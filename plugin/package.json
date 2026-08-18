@@ -29,7 +29,11 @@
     "test:cliargs": "esbuild test/cliArgs.test.ts --bundle --platform=node --format=cjs --outfile=test/_cliargs.cjs && node test/_cliargs.cjs",
     "test:daemonstate": "esbuild test/daemonState.test.ts --bundle --platform=node --format=cjs --outfile=test/_daemonstate.cjs && node test/_daemonstate.cjs",
     "test:clistream": "esbuild test/runCliStream.test.ts --bundle --platform=node --format=cjs --outfile=test/_clistream.cjs && node test/_clistream.cjs",
-    "test": "npm run test:hunks && npm run test:linediff && npm run test:relative && npm run test:blame && npm run test:peer && npm run test:git && npm run test:multiauthor && npm run test:peerwip && npm run test:daemoninstall && npm run test:gitignore && npm run test:status && npm run test:shutdown && npm run test:aimsg && npm run test:installpaths && npm run test:installenv && npm run test:installunits && npm run test:installinventory && npm run test:installmanager && npm run test:cliargs && npm run test:daemonstate && npm run test:clistream"
+    "test:ansi": "esbuild test/ansi.test.ts --bundle --platform=node --format=cjs --outfile=test/_ansi.cjs && node test/_ansi.cjs",
+    "test:terminalinput": "esbuild test/terminalInput.test.ts --bundle --platform=node --format=cjs --outfile=test/_terminalinput.cjs && node test/_terminalinput.cjs",
+    "test:cmdhistory": "esbuild test/commandHistory.test.ts --bundle --platform=node --format=cjs --outfile=test/_cmdhistory.cjs && node test/_cmdhistory.cjs",
+    "test:daemoncancel": "esbuild test/daemonCancel.test.ts --bundle --platform=node --format=cjs --outfile=test/_daemoncancel.cjs && node test/_daemoncancel.cjs",
+    "test": "npm run test:hunks && npm run test:linediff && npm run test:relative && npm run test:blame && npm run test:peer && npm run test:git && npm run test:multiauthor && npm run test:peerwip && npm run test:daemoninstall && npm run test:gitignore && npm run test:status && npm run test:shutdown && npm run test:aimsg && npm run test:installpaths && npm run test:installenv && npm run test:installunits && npm run test:installinventory && npm run test:installmanager && npm run test:cliargs && npm run test:daemonstate && npm run test:clistream && npm run test:ansi && npm run test:terminalinput && npm run test:cmdhistory && npm run test:daemoncancel"
   },
   "dependencies": {
     "simple-git": "^3.27.0"

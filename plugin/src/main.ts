@@ -1,6 +1,7 @@
 import { Plugin, MarkdownView, FileSystemAdapter, Notice, Platform, Menu, TFile, debounce } from 'obsidian';
 import { existsSync } from 'fs';
 import { join, dirname } from 'path';
+import type { ChildProcess } from 'child_process';
 import type { EditorView } from '@codemirror/view';
 import {
   OgsSettings,
@@ -11,7 +12,8 @@ import {
   detectDisplayName,
 } from './settings';
 import { GitManager, isNetworkError } from './git/GitManager';
-import { runCli } from './sync/DaemonInstall';
+import { runCli, describeInvocation, type InvocationInfo } from './sync/DaemonInstall';
+import { DaemonTerminalSession } from './ui/DaemonTerminalSession';
 import { CommitMessageService } from '../../shared/ai/CommitMessageService';
 import { cleanupToMainSync } from './git/shutdown';
 import { AutoSync } from './sync/AutoSync';
@@ -44,6 +46,8 @@ export default class GitSyncPlugin extends Plugin {
   commitMessageService?: CommitMessageService;
   /** CLI 동시 실행 방지 — 자식 프로세스가 쌓이는 것을 막는다. */
   private daemonCommandRunning = false;
+  /** 설정 탭 daemon 터미널의 scrollback·히스토리·실행 중 프로세스 — 탭 재렌더를 넘어 산다. */
+  private daemonTerminalSession?: DaemonTerminalSession;
   /** 종료 정리 1회 보장 — 앱 종료 시 `quit` 과 `onunload` 가 모두 불릴 수 있다. */
   private shutdownDone = false;
   private applyChain: Promise<void> = Promise.resolve();
@@ -354,26 +358,47 @@ export default class GitSyncPlugin extends Plugin {
   }
 
   /**
-   * CLI 를 실행하며 출력이 줄 단위로 도착하는 대로 콜백한다 — 설정 화면 daemon 섹션의 실행 기록
-   * 로그박스가 이걸로 실시간 진행상황을 보여준다("설치 눌렀는데 아무 표시가 없다" 문제의 핵심 수정).
-   * `runDaemonCommand` 와 달리 vault 경로를 자동으로 붙이지 않는다 — 호출부가 로그 첫 줄에
-   * `$ gitvault-live …` 로 그대로 보여줄 완성된 인자 배열을 넘긴다(표시와 실행이 같은 배열이어야
-   * "터미널에서 똑같이 돌려볼 수 있다"는 말이 거짓이 되지 않는다). 토스트도 띄우지 않는다 — 결과
-   * 표시는 호출부(로그박스) 몫이다. 동시 실행 방지 락은 runDaemonCommand 와 공유한다.
+   * CLI 를 실행하며 출력이 줄 단위로 도착하는 대로 콜백한다 — 설정 화면 daemon 터미널이 이걸로
+   * 실시간 진행상황을 보여준다("설치 눌렀는데 아무 표시가 없다" 문제의 핵심 수정).
+   * `runDaemonCommand` 와 달리 vault 경로를 자동으로 붙이지 않는다 — 호출부가 로그에 그대로
+   * 보여줄 완성된 인자 배열을 넘긴다(표시와 실행이 같은 배열이어야 "터미널에서 똑같이 돌려볼 수
+   * 있다"는 말이 거짓이 되지 않는다). 토스트도 띄우지 않는다 — 결과 표시는 호출부(터미널) 몫이다.
+   * 동시 실행 방지 락은 runDaemonCommand 와 공유한다.
+   *
+   * onChild 는 실제 자식 프로세스 핸들을 넘긴다 — 터미널의 [중단] 버튼이 이걸 붙잡아 뒀다가
+   * killCliProcess() 로 죽인다. onLine 의 두 번째 인자(stream)는 stdout/stderr 구분용이다.
    */
   async runDaemonCommandStreaming(
     args: string[],
-    onLine: (line: string) => void,
+    onLine: (line: string, stream: 'stdout' | 'stderr') => void,
+    onChild?: (child: ChildProcess) => void,
   ): Promise<{ ok: boolean; output: string; code: number | null } | null> {
     const base = this.getBasePath();
     if (!base) return null;
     if (this.daemonCommandRunning) return null;
     this.daemonCommandRunning = true;
     try {
-      return await runCli(args, { pluginDir: dirname(this.daemonSrcPath(base)), onLine });
+      return await runCli(args, { pluginDir: dirname(this.daemonSrcPath(base)), onLine, onChild });
     } finally {
       this.daemonCommandRunning = false;
     }
+  }
+
+  /**
+   * "동등성" 요구사항 — 터미널이 실제로 spawn 할 argv(node 바이너리 + cli.js 경로 + 인자)와 cwd 를
+   * 그대로 알려준다. runDaemonCommandStreaming 이 내부적으로 만드는 것과 같은 재료(daemonSrcPath
+   * 기준 pluginDir)에서 파생시켜, 화면에 보여주는 명령과 실제로 도는 명령이 어긋나지 않게 한다.
+   */
+  async describeDaemonInvocation(args: string[]): Promise<InvocationInfo | null> {
+    const base = this.getBasePath();
+    if (!base) return null;
+    return describeInvocation(args, { pluginDir: dirname(this.daemonSrcPath(base)), cwd: base });
+  }
+
+  /** 설정 탭 daemon 터미널 세션(지연 생성, 이후 재사용) — 탭 재렌더를 넘어 scrollback 을 보존한다. */
+  getDaemonTerminalSession(): DaemonTerminalSession {
+    if (!this.daemonTerminalSession) this.daemonTerminalSession = new DaemonTerminalSession();
+    return this.daemonTerminalSession;
   }
 
   /**
