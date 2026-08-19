@@ -4,6 +4,7 @@ import { join } from 'path';
 import { PromiseQueue } from './queue';
 import { defaultDeviceId, defaultDaemonDisplayName, type DaemonConfig } from './config';
 import { buildAiInput } from '../../shared/ai/commitMessage';
+import { VAULT_IGNORE_RULES } from '../../shared/gitignoreRules';
 import { type AiInput, BACKGROUND_TIMEOUT_MS, CommitMessageService, diffKey } from '../../shared/ai/CommitMessageService';
 
 const IDENTITY_EMAIL_DOMAIN = 'gitvault-live.local';
@@ -19,6 +20,7 @@ const TAKEOVER_GRACE_MS = 90_000;
 const SYNC_INTERVAL_MS = 60_000;
 const GIT_BLOCK_TIMEOUT_MS = 20_000; // git op 이 이 시간 동안 무출력이면 중단(hung fetch 방지)
 const PUSH_RETRIES = 3;
+const UNTRACK_CHUNK = 500; // `git rm --cached` 한 번에 넘길 경로 수 (argv 길이 한계 회피)
 
 /**
  * 에이전트(헤드리스) vault git 클라이언트.
@@ -145,10 +147,11 @@ export class Committer {
     // 모든 경로(adopt/기존 main/빈 원격 seed)에서 union 드라이버 보장 — 없으면 .md 충돌이
     // -X theirs(원격 승)로 떨어져 로컬 편집이 조용히 소실된다. wx 라 기존 파일은 존중.
     this.seedRepoFiles();
-    // 이미 추적 중인 .obsidian(원격에서 상속됐거나 과거 커밋됨)은 .gitignore 만으론 계속 동기화된다 —
-    // 인덱스에서 제거(디스크 파일은 유지). data.json(기기별 deviceId·토큰)이 팀원 것과 서로 덮어쓰는
-    // 사고를 자가 치유. 미추적이면 --ignore-unmatch 로 no-op. 다음 flushCommit 이 제거를 main 에 반영.
-    await this.git.raw(['rm', '-r', '--cached', '--ignore-unmatch', '--', '.obsidian']).catch(() => undefined);
+    // 이미 추적 중인 무시대상(.obsidian, __pycache__, node_modules …)은 원격에서 상속됐거나 과거에
+    // 커밋된 것이라 .gitignore 만으론 계속 동기화된다 — 인덱스에서 제거(디스크 파일은 유지).
+    // data.json(기기별 deviceId·토큰)이 팀원 것과 서로 덮어쓰는 사고를 자가 치유.
+    // 다음 flushCommit 이 제거를 main 에 반영한다.
+    await untrackIgnoredFiles(this.git);
   }
 
   /** DEVICE_ID env > .git/ogs-device-id 영속값 > 신규 생성(영속화). 재시작 시 동일 identity 유지. */
@@ -191,7 +194,7 @@ export class Committer {
       await this.git.raw(['reset', '--mixed']); // index=origin/main, 워킹트리 보존
       // add 전에 .gitignore 보장 — 신규 기기의 온디스크 data.json 이 adopt 커밋에 섞이지 않게.
       // (.gitattributes 는 checkout-index 뒤 seedRepoFiles 가 원격 커스텀 존중하며 배치.)
-      ensureGitignoreRules(this.cfg.vaultPath, ['.obsidian/', '.DS_Store', 'Thumbs.db']);
+      ensureGitignoreRules(this.cfg.vaultPath, VAULT_IGNORE_RULES);
       await this.git.raw(['add', '--ignore-removal', '--', '.']); // 로컬 추가/수정 stage(원격전용 삭제 안 함)
       const status = await this.git.raw(['status', '--porcelain']);
       if (status.trim()) await this.git.commit(`adopt: ${nowIso()}`);
@@ -210,9 +213,9 @@ export class Committer {
     } catch {
       /* 이미 있으면 존중 */
     }
-    // .gitignore 는 존중하되 .obsidian/ 규칙은 반드시 보장 — 기존 .gitignore 가 있어도 누락 시 append.
+    // .gitignore 는 존중하되 필수 규칙은 반드시 보장 — 기존 .gitignore 가 있어도 누락 시 append.
     // (data.json 이 추적되면 팀원끼리 deviceId·설정을 서로 덮어쓴다.)
-    ensureGitignoreRules(this.cfg.vaultPath, ['.obsidian/', '.DS_Store', 'Thumbs.db']);
+    ensureGitignoreRules(this.cfg.vaultPath, VAULT_IGNORE_RULES);
   }
 
   /** add -A 후 변경 없으면 skip(=이벤트 루프 구조적 종결자), 있으면 커밋. */
@@ -383,7 +386,7 @@ function logErr(label: string) {
  * [중요] .obsidian/ 가 빠지면 plugin data.json(기기별 deviceId·토큰)이 동기화돼 팀원끼리 서로 덮어쓴다.
  * plugin GitManager.ensureGitignoreRules 와 동일 로직 — daemon(헤드리스)도 같은 계약을 지켜야 한다.
  */
-function ensureGitignoreRules(base: string, rules: string[]): boolean {
+function ensureGitignoreRules(base: string, rules: readonly string[]): boolean {
   const path = join(base, '.gitignore');
   let existing = '';
   try {
@@ -404,4 +407,24 @@ function ensureGitignoreRules(base: string, rules: string[]): boolean {
   const header = existing ? '\n# gitvault-live — 기기별 상태·플러그인 설정 미동기화 (자동 추가)\n' : '';
   writeFileSync(path, existing + prefix + header + missing.join('\n') + '\n');
   return true;
+}
+
+/**
+ * .gitignore 에 걸리는데 **이미 인덱스에 추적 중**인 파일을 인덱스에서만 제거한다(디스크 파일은 유지).
+ *
+ * .gitignore 는 '아직 추적되지 않은' 파일에만 적용된다 — 과거에 커밋됐거나 원격에서 상속된
+ * `.obsidian/`, `__pycache__/`, `node_modules/` 는 규칙을 추가해도 계속 동기화된다. 제거는 인덱스
+ * 한정이라 디스크의 파일은 남고, 다음 커밋에서 삭제로 반영돼 원격·팀원 쪽에서 사라진다.
+ * 무시 규칙에 없는 파일은 애초에 목록에 안 잡히므로 노트가 지워질 경로는 없다.
+ *
+ * plugin GitManager.untrackIgnoredFiles 와 동일 계약 — 한쪽만 고치지 말 것(parity).
+ */
+async function untrackIgnoredFiles(git: SimpleGit): Promise<void> {
+  const out = await git.raw(['ls-files', '-z', '-i', '-c', '--exclude-standard']).catch(() => '');
+  const paths = out.split('\0').filter((p) => p.length > 0);
+  // argv 길이 한계 회피 — vault 에 node_modules 가 통째로 추적돼 있으면 수만 건이 나온다.
+  for (let i = 0; i < paths.length; i += UNTRACK_CHUNK) {
+    const chunk = paths.slice(i, i + UNTRACK_CHUNK);
+    await git.raw(['rm', '--cached', '-q', '--ignore-unmatch', '--', ...chunk]).catch(() => undefined);
+  }
 }

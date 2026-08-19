@@ -4,6 +4,7 @@ import { join } from 'path';
 import { PromiseQueue } from './PromiseQueue';
 import { isStalePeer } from '../editor/peerPresence';
 import { gitChildEnv } from '../../../shared/gitEnv';
+import { VAULT_IGNORE_RULES } from '../../../shared/gitignoreRules';
 import { cleanupToMainSync, ShutdownResult } from './shutdown';
 import { AUTO_COMMIT_SUBJECT, buildAiInput } from '../../../shared/ai/commitMessage';
 import { AiInput, CommitMessageService, diffKey } from '../../../shared/ai/CommitMessageService';
@@ -13,6 +14,7 @@ const GIT_BLOCK_TIMEOUT_MS = 20_000;
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'; // git 빈 트리 sha (origin/main 부재 시 diff 기준)
 const SUPPRESS_GRACE_MS = 2_000; // git 워킹트리 쓰기 후 vault 이벤트가 늦게 도착하는 것까지 흡수
 const SAVE_RETRIES = 3;
+const UNTRACK_CHUNK = 500; // `git rm --cached` 한 번에 넘길 경로 수 (argv 길이 한계 회피)
 
 /** origin/main 한 줄의 작성자 + author-time(unix 초). 라인 blame 거터용. */
 export interface BlameLine {
@@ -551,9 +553,9 @@ export class GitManager {
     await this.git.raw(['checkout-index', '-a']).catch(() => undefined);
     // 원격 파일 실체화 '이후' seed: 원격이 가진 .gitattributes 는 존중되고, .gitignore 는 아래 add 전에 놓인다.
     this.seedRepoFiles();
-    // 이미 추적 중인 .obsidian 은 .gitignore 만으론 계속 동기화된다 — 인덱스에서 제거(디스크 파일은 유지).
-    // data.json(기기별 deviceId·토큰)이 팀원 것과 서로 덮어쓰는 사고를 자가 치유. 미추적이면 --ignore-unmatch 로 no-op.
-    await this.git.raw(['rm', '-r', '--cached', '--ignore-unmatch', '--', '.obsidian']).catch(() => undefined);
+    // 이미 추적 중인 무시대상(.obsidian, __pycache__, node_modules …)은 .gitignore 만으론 계속 동기화된다 —
+    // 인덱스에서 제거(디스크 파일은 유지). data.json(기기별 deviceId·토큰)이 팀원 것과 서로 덮어쓰는 사고를 자가 치유.
+    await untrackIgnoredFiles(this.git);
     // 로컬 신규/수정만 stage(삭제는 무시) → dirty 는 이제 base(oldMain) 기준.
     // [알려진 한계] 미저장 로컬 파일 '삭제' 는 재연결 시 보존되지 않는다 — 의도적: 대량 삭제가
     // origin/main 으로 전파돼 팀원 파일을 지우는 것을 막기 위함(수정/신규만 adopt).
@@ -644,9 +646,9 @@ export class GitManager {
   /** seed 파일 보장: .gitattributes(union) + .gitignore. 기존 파일은 존중(wx). 모든 연결 경로에서 호출. */
   private seedRepoFiles(): void {
     writeIfAbsent(this.opts.basePath, '.gitattributes', '*.md merge=union\n* text=auto eol=lf\n');
-    // .gitignore 는 존중하되 .obsidian/ 규칙은 반드시 보장 — 기존 .gitignore 가 있어도 누락 시 append.
+    // .gitignore 는 존중하되 필수 규칙은 반드시 보장 — 기존 .gitignore 가 있어도 누락 시 append.
     // (data.json 이 추적되면 팀원끼리 deviceId·설정을 서로 덮어쓴다.)
-    ensureGitignoreRules(this.opts.basePath, ['.obsidian/', '.DS_Store', 'Thumbs.db']);
+    ensureGitignoreRules(this.opts.basePath, VAULT_IGNORE_RULES);
   }
 
   /**
@@ -897,7 +899,7 @@ function writeIfAbsent(base: string, name: string, content: string): void {
  * [중요] .obsidian/ 가 빠지면 plugin data.json(기기별 deviceId·토큰)이 동기화돼 팀원끼리 서로 덮어쓴다.
  * 반환: 파일을 실제로 바꿨으면 true.
  */
-export function ensureGitignoreRules(base: string, rules: string[]): boolean {
+export function ensureGitignoreRules(base: string, rules: readonly string[]): boolean {
   const path = join(base, '.gitignore');
   let existing = '';
   try {
@@ -918,4 +920,24 @@ export function ensureGitignoreRules(base: string, rules: string[]): boolean {
   const header = existing ? '\n# gitvault-live — 기기별 상태·플러그인 설정 미동기화 (자동 추가)\n' : '';
   writeFileSync(path, existing + prefix + header + missing.join('\n') + '\n');
   return true;
+}
+
+/**
+ * .gitignore 에 걸리는데 **이미 인덱스에 추적 중**인 파일을 인덱스에서만 제거한다(디스크 파일은 유지).
+ *
+ * .gitignore 는 '아직 추적되지 않은' 파일에만 적용된다 — 과거에 커밋됐거나 원격에서 상속된
+ * `.obsidian/`, `__pycache__/`, `node_modules/` 는 규칙을 추가해도 계속 동기화된다. 제거는 인덱스
+ * 한정이라 사용자 디스크의 파일은 그대로 남고, 다음 커밋에서 삭제로 반영돼 원격·팀원 쪽에서 사라진다.
+ * 무시 규칙에 없는 파일은 애초에 목록에 안 잡히므로 노트가 지워질 경로는 없다.
+ *
+ * daemon committer.ts 의 동명 함수와 동일 계약 — 한쪽만 고치지 말 것(parity).
+ */
+export async function untrackIgnoredFiles(git: SimpleGit): Promise<void> {
+  const out = await git.raw(['ls-files', '-z', '-i', '-c', '--exclude-standard']).catch(() => '');
+  const paths = out.split('\0').filter((p) => p.length > 0);
+  // argv 길이 한계 회피 — vault 에 node_modules 가 통째로 추적돼 있으면 수만 건이 나온다.
+  for (let i = 0; i < paths.length; i += UNTRACK_CHUNK) {
+    const chunk = paths.slice(i, i + UNTRACK_CHUNK);
+    await git.raw(['rm', '--cached', '-q', '--ignore-unmatch', '--', ...chunk]).catch(() => undefined);
+  }
 }

@@ -1,11 +1,37 @@
 # 이 파일은 vault repo 루트에 .gitignore 로 설치된다.
+# 규칙의 단일 진실은 shared/gitignoreRules.ts (VAULT_IGNORE_RULES) — 여기만 고치면 drift 난다.
+# 원칙: "되살릴 수 있는 것"만 무시한다(캐시·재생성물·기기별 설정·비밀). 손으로 쓴 노트는 절대 제외 안 함.
 
 # Obsidian 설정 전체 제외.
 #  - workspace.json 등은 기기별 상태라 동기화하면 안 되고,
 #  - 나머지 설정 json 들은 union 병합이 불가능해(깨짐) 충돌원이 된다.
+#  - data.json 에는 기기별 deviceId·평문 토큰이 들어 팀원끼리 서로 덮어쓴다.
 #  - 기기 간 플러그인/설정 동기화 포기는 의도된 트레이드오프 (README 명시).
 .obsidian/
+
+# Python 캐시·가상환경 (vault 안에 스크립트를 같이 두는 경우)
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# Node 의존성 — 파일 수가 많아 동기화되면 커밋·병합이 사실상 멈춘다
+node_modules/
+
+# 비밀 — 공유 repo 라 원격에 한 번 올라가면 회수 불가
+.env
+.env.*
+
+# 에디터/IDE 설정 (기기·개인 상태)
+.vscode/
+.idea/
+*.swp
 
 # OS 잡동사니
 .DS_Store
 Thumbs.db
+desktop.ini

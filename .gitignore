@@ -29,3 +29,19 @@ daemon/deploy/daemon.env
 .obsidian/
 # 로컬 내부 노트(handoff·설계 히스토리) — 공개 안 함
 notes/
+
+# Python 캐시·가상환경 (repo 안에서 스크립트 돌릴 때 생김)
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# 에디터/IDE 설정
+.vscode/
+.idea/
+*.swp
+desktop.ini

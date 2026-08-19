@@ -43,6 +43,7 @@ Obsidian vault 를 **git 기반으로 동기화**하는 시스템. 자동으로 
 - **데스크톱 전용** — union merge·squash 는 시스템 git 바이너리에서만 동작 (`isDesktopOnly: true`). 모바일 범위 밖.
 - **토큰 평문 저장** — 토큰을 쓸 때(주로 헤드리스 서버) 플러그인 설정/`.git/config`/credential store 에 평문 저장된다. 데스크톱은 credential helper 재사용으로 토큰 없이 쓸 수 있다([인증](#인증--토큰이-언제-필요한가) 참고). 토큰 사용 시 기기별 최소권한 PAT 권장.
 - **`.obsidian/` 미동기화** — 기기별 상태 + union 불가 json 충돌 회피.
+- **캐시·비밀·에디터 설정 미동기화** — `__pycache__/`·`*.pyc`·`.venv/`·`node_modules/`·`.env`·`.vscode/`·`.idea/`·`.DS_Store` 등은 vault `.gitignore` 에 자동 보장된다(규칙 원본: `shared/gitignoreRules.ts`, seed: `templates/vault.gitignore`). 전부 "되살릴 수 있는 것"만 — 손으로 쓴 노트는 제외 대상이 아니다. 규칙 추가 시점에 **이미 추적 중이던** 파일은 인덱스에서만 제거돼(디스크 파일은 유지) 다음 커밋에 원격에서 사라진다.
 - **다른 동기화 도구와 병행 불가** — LiveSync·Obsidian Sync·iCloud/OneDrive 실시간 동기화 폴더 위에 얹으면 충돌. 이 시스템 전용 vault 로.
 
 ## 설치

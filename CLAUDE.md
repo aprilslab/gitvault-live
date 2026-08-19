@@ -21,8 +21,9 @@ Obsidian vault(=git repo 1:1)를 순수 git 으로 동기화. 대상=git 비개�
 | 불변식 | `plugin/src/git/GitManager.ts` | `daemon/src/committer.ts` |
 |--------|-------------------------------|---------------------------|
 | seed(.gitattributes union) | `seedRepoFiles` | `seedRepoFiles` |
-| `.gitignore` `.obsidian/` 보장 | `ensureGitignoreRules` | `ensureGitignoreRules`(포팅본) |
-| `.obsidian` untrack(인덱스) | `git rm -r --cached .obsidian` | 〃 (ensureRepo 내) |
+| `.gitignore` 필수 규칙 보장 | `ensureGitignoreRules` | `ensureGitignoreRules`(포팅본) |
+| 무시 규칙 목록 | `shared/gitignoreRules.ts` | 〃 — **복제 아님, 공유** |
+| 무시대상 untrack(인덱스) | `untrackIgnoredFiles` | 〃 (ensureRepo 내) |
 | union merge(.md), non-md=theirs | mergeDown | mergeDown |
 | push=일반 ff (force 금지) | `push … HEAD:refs/heads/main` | 〃 |
 | device 식별 | deviceId | deviceId |
@@ -38,6 +39,8 @@ Obsidian vault(=git repo 1:1)를 순수 git 으로 동기화. 대상=git 비개�
 
 ## 불변식·함정
 
+- **무시 규칙의 단일 진실은 `shared/gitignoreRules.ts` (`VAULT_IGNORE_RULES`)** — plugin·daemon·`templates/vault.gitignore` 셋이 같은 목록을 쓴다(과거엔 세 곳 하드코딩 → drift). 규칙을 늘리면 `plugin/test/gitignoreRules.test.ts` 의 templates 일치 검사가 누락을 잡는다. 목록에는 **재생성 가능한 것만** 넣는다(캐시·의존성·기기별 설정·비밀) — 노트 확장자는 절대 금지(테스트가 방어).
+- **`.gitignore` 는 이미 추적 중인 파일에 소급 적용되지 않는다** — 규칙만 늘리면 원격에서 상속된 `__pycache__`·`node_modules` 가 계속 동기화된다. `untrackIgnoredFiles`(양쪽 ensureRepo)가 `git ls-files -i -c` 로 찾아 인덱스에서만 제거한다(디스크 파일 보존). 무시 규칙에 없는 파일은 목록에 안 잡히므로 노트가 지워질 경로는 없다.
 - **`.obsidian/`·`data.json` 은 절대 추적 금지** — data.json 에 기기별 deviceId·평문 토큰. 추적되면 팀원끼리 서로 덮어씀. `.gitignore` 에 두 규칙 이미 있음.
 - **force push 없음.** non-ff 는 `fetch → union merge → 재시도`. protected `main` 이 직접 push 를 막으면 이 도구 자체가 동작 못 함(PR 워크플로와 근본 충돌).
 - push 실패는 daemon 로그(`journalctl`/`/tmp/ogs-daemon-*.log`)에만 찍힘 — UI 로 안 올라옴(조용한 실패).

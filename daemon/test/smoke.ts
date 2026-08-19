@@ -392,6 +392,45 @@ async function main(): Promise<void> {
       j3.stop();
     }
 
+    // K) 무시대상 자가치유 — 원격 main 에 이미 커밋된 캐시/설정이 인덱스에서 빠져 main 에서 사라진다.
+    //    (.gitignore 는 '아직 추적 안 된' 파일에만 걸리므로 규칙 추가만으로는 안 없어진다.)
+    {
+      const bareK = join(root, 'vaultK.git');
+      initBare(bareK);
+      // gitignore 없던 시절의 vault 를 모사: 노트와 함께 __pycache__·.obsidian 이 커밋돼 있다.
+      const seedK = join(root, 'seedK');
+      sh('git', ['clone', '-q', bareK, seedK]);
+      sh('git', ['-C', seedK, 'config', 'user.email', 't@t']);
+      sh('git', ['-C', seedK, 'config', 'user.name', 't']);
+      mkdirSync(join(seedK, '__pycache__'));
+      mkdirSync(join(seedK, '.obsidian'));
+      writeFileSync(join(seedK, 'note.md'), '노트\n');
+      writeFileSync(join(seedK, '__pycache__', 'mod.cpython-311.pyc'), 'bin');
+      writeFileSync(join(seedK, '.obsidian', 'workspace.json'), '{}');
+      sh('git', ['-C', seedK, 'add', '-A']);
+      sh('git', ['-C', seedK, 'commit', '-qm', 'seed-with-junk']);
+      sh('git', ['-C', seedK, 'push', '-q', 'origin', 'main']);
+
+      const vaultK = join(root, 'vaultK');
+      mkdirSync(vaultK);
+      const k = new Committer({ vaultPath: vaultK, remote: bareK, deviceId: 'devK', debounceMs: 10 });
+      await k.start();
+      // 이후 새로 생긴 캐시는 애초에 add 되지 않아야 하고, 노트 편집은 정상 반영돼야 한다.
+      mkdirSync(join(vaultK, '__pycache__'), { recursive: true });
+      writeFileSync(join(vaultK, '__pycache__', 'new.pyc'), 'bin2');
+      writeFileSync(join(vaultK, 'note.md'), '노트 v2\n');
+      await k.commitAndPush();
+
+      const filesK = git(bareK, ['ls-tree', '-r', '--name-only', 'main']).split('\n').filter(Boolean);
+      assert(filesK.includes('note.md'), 'K: 노트는 main 에 유지');
+      assert(!filesK.some((f) => f.startsWith('__pycache__/')), 'K: 기존 추적 __pycache__ 가 main 에서 제거됨');
+      assert(!filesK.some((f) => f.startsWith('.obsidian/')), 'K: 기존 추적 .obsidian 이 main 에서 제거됨');
+      assert(!filesK.includes('__pycache__/new.pyc'), 'K: 새 캐시 파일은 애초에 추적 안 됨');
+      assert(existsSync(join(vaultK, '__pycache__', 'new.pyc')), 'K: 디스크의 캐시 파일은 삭제되지 않음');
+      assert(existsSync(join(vaultK, '.obsidian', 'workspace.json')), 'K: 디스크의 .obsidian 도 보존');
+      k.stop();
+    }
+
     console.log('SMOKE OK');
   } finally {
     rmSync(root, { recursive: true, force: true });
