@@ -2,7 +2,7 @@
 #
 #   플러그인:  .\install.ps1 plugin -Vault "C:\Users\me\Documents\my-vault"
 #   daemon:    .\install.ps1 daemon -Vault "C:\vault" -Remote "https://github.com/OWNER/REPO.git"
-#              (daemon 은 관리자 PowerShell 필요 — 작업 스케줄러 ONSTART 등록 권한)
+#              (daemon 은 관리자 PowerShell 필요 — 작업 스케줄러 등록 권한)
 #
 # -Name <이름>  daemon 인스턴스 이름 (기본 vault 폴더명). vault 여러 개면 이걸로 분리
 #               → 작업 gitvault-live-<name>, 배치/로그도 이름별
@@ -30,7 +30,7 @@ function Slug($s){ (($s.ToLower() -replace '[^a-z0-9]+','-').Trim('-')) }
 if (-not $Mode)  { Die "사용법: .\install.ps1 [plugin|daemon] -Vault <path> [...]" }
 if ($Mode -eq 'daemon') {
   $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-  if (-not $IsAdmin) { Die "daemon 설치는 관리자 PowerShell 필요 (작업 스케줄러 ONSTART 등록 권한). PowerShell 을 '관리자 권한으로 실행'으로 열고 다시 실행" }
+  if (-not $IsAdmin) { Die "daemon 설치는 관리자 PowerShell 필요 (작업 스케줄러 등록 권한). PowerShell 을 '관리자 권한으로 실행'으로 열고 다시 실행" }
 }
 if (-not (Have git))  { Die "git 필요" }
 if (-not (Have node)) { Die "Node 18+ 필요 (node --version). https://nodejs.org 또는 winget install Git.Git / OpenJS.NodeJS.LTS" }
@@ -115,13 +115,29 @@ set VAULT_PATH=$Vault
 set REMOTE=$RemoteEff
 set DEVICE_ID=$Device
 set DEBOUNCE_MS=3000
+rem node 가 죽어도(크래시·업데이트 중 파일 교체) 10초 뒤 다시 띄운다 — 작업 스케줄러의
+rem 재시작 정책은 '시작 실패'에만 반응하고 실행 중 종료에는 반응하지 않는다.
+:loop
 "$NodeExe" "$Base\daemon.js" >> "$Log" 2>&1
+echo [gitvault-live] daemon 종료(코드 %ERRORLEVEL%) — 10초 뒤 재시작 >> "$Log"
+timeout /t 10 /nobreak >nul
+goto loop
 "@
 [IO.File]::WriteAllText($Cmd, $CmdBody, (New-Object System.Text.UTF8Encoding($false)))
 
-# 부팅 시 시작 (로그인 계정)
-schtasks /Create /TN "$Task" /SC ONSTART /RU "$env:USERNAME" /TR "$Cmd" /F | Out-Null
-schtasks /Run /TN "$Task" | Out-Null
+# 로그인 시 시작. schtasks /Create 기본값은 상주 프로세스에 맞지 않아 Register-ScheduledTask 로 직접 지정:
+#  - 배터리 조건: 기본은 '배터리면 시작 안 함 + 배터리로 바뀌면 중지' → 노트북에서 전원 뽑는 순간 daemon 이 죽고
+#    다시 안 뜬다(실제로 이것 때문에 몇 주씩 동기화가 멈췄다). 둘 다 끈다.
+#  - 실행 시간 제한: 기본 72시간 → 사흘 뒤 강제 종료. 무제한(0)으로.
+#  - 트리거: ONSTART 는 /RP(암호) 없이 '로그온한 경우에만 실행' 작업이 되어 부팅 시점엔 못 뜬다 → AtLogOn.
+$Action    = New-ScheduledTaskAction -Execute $Cmd
+$Trigger   = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+$Principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
+$Settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+  -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
+  -MultipleInstances IgnoreNew -StartWhenAvailable
+Register-ScheduledTask -TaskName $Task -Action $Action -Trigger $Trigger -Principal $Principal -Settings $Settings -Force | Out-Null
+Start-ScheduledTask -TaskName $Task
 Write-Host "✓ daemon 상주 시작 (작업 스케줄러: $Task)"
 Write-Host "  로그: Get-Content $Log -Wait   중지: schtasks /End /TN $Task; schtasks /Delete /TN $Task /F"
 Write-Host "  로그인 세션 무관 상시 실행은 NSSM 권장 — INSTALL.md §3-3 참고"

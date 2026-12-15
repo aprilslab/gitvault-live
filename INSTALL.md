@@ -142,16 +142,28 @@ tail -f /tmp/ogs-daemon.log
    set VAULT_PATH=C:\vault
    set REMOTE=https://user:token@host/owner/repo.git
    set DEVICE_ID=win-server
+   :loop
    node C:\gitvault-live\daemon.js >> C:\gitvault-live\daemon.log 2>&1
+   timeout /t 10 /nobreak >nul
+   goto loop
    ```
 
 2. 등록 (관리자 PowerShell):
 
    ```powershell
-   schtasks /Create /TN "gitvault-live" /SC ONSTART /RU "%USERNAME%" `
-     /TR "C:\gitvault-live\run-daemon.cmd"
-   schtasks /Run /TN "gitvault-live"   # 즉시 시작
+   $u = "$env:USERDOMAIN\$env:USERNAME"
+   Register-ScheduledTask -TaskName "gitvault-live" -Force `
+     -Action (New-ScheduledTaskAction -Execute "C:\gitvault-live\run-daemon.cmd") `
+     -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $u) `
+     -Principal (New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive) `
+     -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+       -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -StartWhenAvailable)
+   Start-ScheduledTask -TaskName "gitvault-live"   # 즉시 시작
    ```
+
+   > `schtasks /Create` 기본값을 쓰면 안 된다 — **배터리로 바뀌면 중지·배터리면 시작 안 함·72시간 뒤 강제 종료**가
+   > 기본이라 노트북에서 daemon 이 조용히 죽고 다시 안 뜬다(로그 끝이 `^C` 로 끊김). 배치의 `:loop` 는
+   > node 가 죽어도 다시 띄운다(작업 스케줄러 재시작 정책은 실행 중 종료에 반응하지 않는다).
 
    로그인 세션과 무관하게 항상 돌리려면 [NSSM](https://nssm.cc) 으로 서비스 등록해도 된다:
    `nssm install gitvault-live "C:\Program Files\nodejs\node.exe" C:\gitvault-live\daemon.js`
